@@ -1,0 +1,98 @@
+package com.screenask.assistant.data
+
+import android.content.Context
+import com.screenask.assistant.ocr.OcrResult
+
+class AppPreferences(context: Context) {
+    private val prefs = context.getSharedPreferences("screenask_prefs", Context.MODE_PRIVATE)
+
+    fun getProviderBaseUrl(): String = prefs.getString(KEY_PROVIDER_BASE_URL, "") ?: ""
+
+    fun getProviderApiKey(): String = prefs.getString(KEY_PROVIDER_API_KEY, "") ?: ""
+
+    fun getProviderModel(): String = prefs.getString(KEY_PROVIDER_MODEL, "") ?: ""
+
+    fun getProviderLastValidatedAt(): String? = prefs.getString(KEY_PROVIDER_LAST_VALIDATED_AT, null)
+
+    fun isProviderConfigured(): Boolean {
+        return getProviderBaseUrl().isNotBlank() &&
+            getProviderApiKey().isNotBlank() &&
+            getProviderModel().isNotBlank()
+    }
+
+    fun saveProviderConfig(baseUrl: String, apiKey: String, model: String, validatedAt: String? = null) {
+        val editor = prefs.edit()
+            .putString(KEY_PROVIDER_BASE_URL, baseUrl.trim().trimEnd('/'))
+            .putString(KEY_PROVIDER_API_KEY, apiKey.trim())
+            .putString(KEY_PROVIDER_MODEL, model.trim())
+
+        if (validatedAt.isNullOrBlank()) {
+            editor.remove(KEY_PROVIDER_LAST_VALIDATED_AT)
+        } else {
+            editor.putString(KEY_PROVIDER_LAST_VALIDATED_AT, validatedAt)
+        }
+
+        editor.apply()
+    }
+
+    fun updateProviderLastValidatedAt(validatedAt: String?) {
+        val editor = prefs.edit()
+        if (validatedAt.isNullOrBlank()) {
+            editor.remove(KEY_PROVIDER_LAST_VALIDATED_AT)
+        } else {
+            editor.putString(KEY_PROVIDER_LAST_VALIDATED_AT, validatedAt)
+        }
+        editor.apply()
+    }
+
+    fun clearProviderConfig() {
+        prefs.edit()
+            .remove(KEY_PROVIDER_BASE_URL)
+            .remove(KEY_PROVIDER_API_KEY)
+            .remove(KEY_PROVIDER_MODEL)
+            .remove(KEY_PROVIDER_LAST_VALIDATED_AT)
+            .apply()
+    }
+
+    fun saveLastOcr(result: OcrResult) {
+        prefs.edit()
+            .putString(KEY_LAST_OCR_TEXT, result.rawText)
+            .putString(KEY_LAST_OCR_SCENE, result.scene)
+            .apply()
+    }
+
+    fun getLastOcrText(): String = prefs.getString(KEY_LAST_OCR_TEXT, "") ?: ""
+
+    fun getLastOcrScene(): String = prefs.getString(KEY_LAST_OCR_SCENE, "unknown") ?: "unknown"
+
+    fun getOverlayDraftPrompt(): String = prefs.getString(KEY_OVERLAY_DRAFT_PROMPT, "") ?: ""
+
+    fun saveOverlayDraftPrompt(value: String) {
+        prefs.edit().putString(KEY_OVERLAY_DRAFT_PROMPT, value.trim()).apply()
+    }
+
+    fun isOnboardingDismissed(): Boolean = prefs.getBoolean(KEY_ONBOARDING_DISMISSED, false)
+
+    fun setOnboardingDismissed(dismissed: Boolean) {
+        prefs.edit().putBoolean(KEY_ONBOARDING_DISMISSED, dismissed).apply()
+    }
+
+    companion object {
+        const val QWEN_CHINA_PROVIDER_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        const val QWEN_INTL_PROVIDER_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+        const val QWEN_US_PROVIDER_BASE_URL = "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
+        const val OPENAI_PROVIDER_BASE_URL = "https://api.openai.com/v1"
+        const val GEMINI_PROVIDER_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+        const val DEFAULT_PROVIDER_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        const val DEFAULT_PROVIDER_MODEL = ""
+
+        private const val KEY_PROVIDER_BASE_URL = "provider_base_url"
+        private const val KEY_PROVIDER_API_KEY = "provider_api_key"
+        private const val KEY_PROVIDER_MODEL = "provider_model"
+        private const val KEY_PROVIDER_LAST_VALIDATED_AT = "provider_last_validated_at"
+        private const val KEY_LAST_OCR_TEXT = "last_ocr_text"
+        private const val KEY_LAST_OCR_SCENE = "last_ocr_scene"
+        private const val KEY_OVERLAY_DRAFT_PROMPT = "overlay_draft_prompt"
+        private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
+    }
+}

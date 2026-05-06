@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">屏问</string>
+    <string name="action_open_overlay_settings">悬浮窗权限设置</string>
+    <string name="action_summarize">总结</string>
+    <string name="action_quiz">题目解答</string>
+    <string name="action_translate">翻译</string>
+    <string name="action_key_points">提取关键点</string>
+    <string name="action_ask_about_screen">提问</string>
+    <string name="hint_provider_url">大模型服务地址</string>
+    <string name="hint_api_key">API Key</string>
+    <string name="hint_model_name">模型名称</string>
+    <string name="action_test_config">测试配置</string>
+    <string name="action_save_config">保存配置</string>
+    <string name="action_delete_config">删除配置</string>
+    <string name="action_close">关闭</string>
+    <string name="action_collapse">收起</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_run">提交</string>
+    <string name="action_settings">设置</string>
+    <string name="action_copy_result">复制结果</string>
+    <string name="action_hide_answer">隐藏结果</string>
+    <string name="overlay_header">屏问</string>
+    <string name="overlay_subtitle">截取当前屏幕并执行智能分析。</string>
+    <string name="overlay_result_ready">当前屏幕的结果已生成。</string>
+    <string name="overlay_ask_hint">你想了解屏幕里的什么内容？</string>
+    <string name="overlay_translate_hint">翻译补充要求</string>
+    <string name="overlay_ask_helper">输入你的问题，屏问会结合屏幕文字识别结果进行回答。</string>
+    <string name="overlay_translate_helper">留空则默认将当前屏幕内容翻译成中文。</string>
+    <string name="accessibility_service_description">允许屏问快速截取当前屏幕，用于提问、翻译和总结屏幕内容。</string>
+</resources>

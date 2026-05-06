@@ -1,0 +1,665 @@
+package com.screenask.assistant.settings
+
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.InputType
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import com.screenask.assistant.data.AppPreferences
+import com.screenask.assistant.network.ConfigStatus
+import com.screenask.assistant.network.ScreenAskApiClient
+import com.screenask.assistant.ui.ScreenAskUi
+import java.util.Locale
+import java.util.concurrent.Executors
+
+class SettingsActivity : AppCompatActivity() {
+    private val executor = Executors.newSingleThreadExecutor()
+
+    private lateinit var preferences: AppPreferences
+    private lateinit var apiClient: ScreenAskApiClient
+
+    private lateinit var providerBaseUrlInput: EditText
+    private lateinit var apiKeyInput: EditText
+    private lateinit var modelInput: EditText
+    private lateinit var providerPresetSpinner: Spinner
+    private lateinit var statusText: TextView
+    private lateinit var diagnosticsText: TextView
+
+    private var lastKnownConfigStatus: ConfigStatus? = null
+    private var lastDiagnosticError: String? = null
+    private var lastDiagnosticSuccess: String? = null
+    private var suppressPresetCallbacks = false
+
+    private val providerPresets = listOf(
+        ProviderPreset(
+            label = "千问 / 阿里云百炼（中国北京）",
+            baseUrl = AppPreferences.QWEN_CHINA_PROVIDER_BASE_URL
+        ),
+        ProviderPreset(
+            label = "千问 / Alibaba Model Studio（新加坡）",
+            baseUrl = AppPreferences.QWEN_INTL_PROVIDER_BASE_URL
+        ),
+        ProviderPreset(
+            label = "千问 / Alibaba Model Studio（美国）",
+            baseUrl = AppPreferences.QWEN_US_PROVIDER_BASE_URL
+        ),
+        ProviderPreset(
+            label = "OpenAI 官方",
+            baseUrl = AppPreferences.OPENAI_PROVIDER_BASE_URL
+        ),
+        ProviderPreset(
+            label = "Gemini OpenAI 兼容",
+            baseUrl = AppPreferences.GEMINI_PROVIDER_BASE_URL
+        ),
+        ProviderPreset(
+            label = "自定义 OpenAI-compatible",
+            baseUrl = ""
+        )
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        preferences = AppPreferences(this)
+        apiClient = ScreenAskApiClient(preferences)
+
+        val dp = resources.displayMetrics.density
+
+        val title = TextView(this).apply {
+            text = "模型设置"
+            textSize = 24f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ScreenAskUi.Ink)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (8 * dp).toInt() }
+        }
+
+        val subtitle = TextView(this).apply {
+            text = "当前版本直接从手机连接模型服务，不再依赖 screenask-server。API Key 会保存在本机，仅用于直连你填写的模型服务。"
+            textSize = 14f
+            setTextColor(ScreenAskUi.Muted)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (20 * dp).toInt() }
+        }
+
+        providerBaseUrlInput = createInput("模型服务地址", InputType.TYPE_CLASS_TEXT)
+        apiKeyInput = createInput(
+            "API Key（已保存时可留空）",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        )
+        modelInput = createInput("模型名称", InputType.TYPE_CLASS_TEXT)
+        providerPresetSpinner = createSpinner()
+
+        val quickTipsCard = createCard("直连说明").apply {
+            addView(
+                createBodyText(
+                    "1. 这里填写的是 OpenAI-compatible base URL，例如千问 `https://dashscope.aliyuncs.com/compatible-mode/v1`\n" +
+                        "2. 如果你误填了完整的 `/chat/completions` 路径，App 会自动帮你裁掉\n" +
+                        "3. 手机直连模型时，当前手机或模拟器网络必须能直接访问这个域名\n" +
+                        "4. 如果你用真机调试，模型服务的网络限制、证书和地域可达性都由真机网络决定"
+                )
+            )
+        }
+
+        val btnTestConfig = createButton("测试配置", false) { testConfig() }
+        val btnSaveConfig = createButton("保存配置", true) { saveConfig() }
+
+        val presetCard = createCard("API 预设").apply {
+            addView(createBodyText("选择不同厂商或地域后，只会自动填入对应 base URL。模型名称按账号可用模型手动填写，保存后下次会自动读取。"))
+            addView(createFieldLabel("API 类型"))
+            addView(providerPresetSpinner)
+        }
+
+        val btnApplyCurrentPreset = createButton("应用当前 base URL 预设", false) { applyCurrentProviderPreset(requestFocus = true) }
+
+        val rowContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+
+            val btnRefresh = createButton("刷新", false) { loadConfigStatus() }
+            btnRefresh.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+
+            val btnDelete = createButton("删除", false) { deleteConfig() }
+            ScreenAskUi.applyButtonStyle(btnDelete, ScreenAskUi.ButtonStyle.Danger)
+            btnDelete.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply { marginStart = (8 * dp).toInt() }
+
+            addView(btnRefresh)
+            addView(btnDelete)
+        }
+
+        statusText = createBodyText("状态：待命").apply {
+            setTextColor(ScreenAskUi.Muted)
+        }
+
+        val statusCard = createCard("当前状态").apply {
+            addView(statusText)
+        }
+
+        diagnosticsText = createBodyText("正在准备诊断信息...")
+        val diagnosticsCard = createCard("连接诊断").apply {
+            addView(diagnosticsText)
+        }
+
+        providerBaseUrlInput.setText(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
+        modelInput.setText(AppPreferences.DEFAULT_PROVIDER_MODEL)
+        configurePresetControls()
+        syncPresetSelection(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ScreenAskUi.Page)
+            val padding = (24 * dp).toInt()
+            setPadding(padding, padding, padding, padding)
+
+            addView(title)
+            addView(subtitle)
+            addView(quickTipsCard)
+            addView(presetCard)
+            addView(providerBaseUrlInput)
+            addView(apiKeyInput)
+            addView(modelInput)
+            addView(btnApplyCurrentPreset)
+            addView(btnTestConfig)
+            addView(btnSaveConfig)
+            addView(rowContainer)
+            addView(statusCard)
+            addView(diagnosticsCard)
+        }
+
+        setContentView(
+            ScrollView(this).apply {
+                setBackgroundColor(ScreenAskUi.Page)
+                addView(content)
+            }
+        )
+
+        renderDiagnostics()
+    }
+
+    private fun createInput(hintText: String, inputTypeFlag: Int): EditText {
+        val dp = resources.displayMetrics.density
+        return ScreenAskUi.input(this, hintText, inputTypeFlag).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (16 * dp).toInt() }
+        }
+    }
+
+    private fun createSpinner(): Spinner {
+        val dp = resources.displayMetrics.density
+        return Spinner(this).apply {
+            background = ScreenAskUi.background(this@SettingsActivity, ScreenAskUi.Surface, 12, ScreenAskUi.Border)
+            setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (12 * dp).toInt() }
+        }
+    }
+
+    private fun createFieldLabel(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ScreenAskUi.Muted)
+        }
+    }
+
+    private fun configurePresetControls() {
+        providerPresetSpinner.adapter = createSpinnerAdapter(providerPresets.map { it.label })
+        providerPresetSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressPresetCallbacks) return
+                applyProviderPreset(providerPresets[position], requestFocus = false)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+    }
+
+    private fun createSpinnerAdapter(items: List<String>): ArrayAdapter<String> {
+        return ArrayAdapter(this, android.R.layout.simple_spinner_item, items).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+    }
+
+    private fun selectedProviderPreset(): ProviderPreset {
+        return providerPresets.getOrNull(providerPresetSpinner.selectedItemPosition) ?: providerPresets.first()
+    }
+
+    private fun applyCurrentProviderPreset(requestFocus: Boolean) {
+        applyProviderPreset(selectedProviderPreset(), requestFocus)
+    }
+
+    private fun applyProviderPreset(preset: ProviderPreset, requestFocus: Boolean) {
+        if (preset.baseUrl.isNotBlank()) {
+            providerBaseUrlInput.setText(preset.baseUrl)
+            providerBaseUrlInput.error = null
+        }
+        lastDiagnosticError = null
+        lastDiagnosticSuccess = "已应用 base URL 预设：${preset.label}"
+        updateStatus("已应用 base URL 预设")
+        renderDiagnostics()
+        if (requestFocus) {
+            if (modelInput.text.toString().isBlank()) {
+                modelInput.requestFocus()
+            } else {
+                apiKeyInput.requestFocus()
+            }
+        }
+    }
+
+    private fun syncPresetSelection(baseUrl: String?) {
+        suppressPresetCallbacks = true
+        val presetIndex = inferProviderPresetIndex(baseUrl.orEmpty())
+        providerPresetSpinner.setSelection(presetIndex, false)
+        suppressPresetCallbacks = false
+    }
+
+    private fun inferProviderPresetIndex(baseUrl: String): Int {
+        val normalized = baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+        return providerPresets.indexOfFirst { preset ->
+            preset.baseUrl.isNotBlank() && preset.baseUrl.lowercase(Locale.ROOT) == normalized
+        }.takeIf { it >= 0 } ?: providerPresets.lastIndex
+    }
+
+    private fun createButton(label: String, isPrimary: Boolean, onClick: () -> Unit): Button {
+        val dp = resources.displayMetrics.density
+        return ScreenAskUi.button(
+            this,
+            label,
+            if (isPrimary) ScreenAskUi.ButtonStyle.Primary else ScreenAskUi.ButtonStyle.Secondary,
+            onClick
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (12 * dp).toInt() }
+        }
+    }
+
+    private fun createCard(title: String): LinearLayout {
+        val dp = resources.displayMetrics.density
+        val cardTitle = TextView(this).apply {
+            text = title
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ScreenAskUi.Ink)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (8 * dp).toInt() }
+        }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt())
+            background = ScreenAskUi.background(this@SettingsActivity, ScreenAskUi.Surface, 16, ScreenAskUi.Border)
+            elevation = (1 * dp)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (16 * dp).toInt() }
+            addView(cardTitle)
+        }
+    }
+
+    private fun createBodyText(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 14f
+            setTextColor(ScreenAskUi.Muted)
+            setLineSpacing(6f, 1f)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        loadConfigStatus()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        executor.shutdown()
+    }
+
+    private fun loadConfigStatus() {
+        updateStatus("正在加载模型配置...")
+        executor.execute {
+            try {
+                val status = apiClient.getConfigStatus()
+                runOnUiThread {
+                    providerBaseUrlInput.setText(status.baseUrl ?: AppPreferences.DEFAULT_PROVIDER_BASE_URL)
+                    modelInput.setText(status.model ?: AppPreferences.DEFAULT_PROVIDER_MODEL)
+                    syncPresetSelection(status.baseUrl ?: AppPreferences.DEFAULT_PROVIDER_BASE_URL)
+                    apiKeyInput.setText("")
+                    lastKnownConfigStatus = status
+                    lastDiagnosticError = null
+                    lastDiagnosticSuccess = if (status.configured) {
+                        "已读取本机保存的模型配置。"
+                    } else {
+                        "当前还没有保存模型配置。"
+                    }
+                    updateStatus(
+                        if (status.configured) {
+                            "已读取已保存配置，当前模型：${status.model.orEmpty()}"
+                        } else {
+                            "尚未保存模型配置。"
+                        }
+                    )
+                    renderDiagnostics()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    lastKnownConfigStatus = null
+                    lastDiagnosticError = error.message.orEmpty()
+                    lastDiagnosticSuccess = null
+                    updateStatus("加载失败：${error.message}")
+                    renderDiagnostics()
+                }
+            }
+        }
+    }
+
+    private fun testConfig() {
+        val payload = gatherPayload(requireApiKey = true) ?: return
+        updateStatus("正在测试模型直连配置...")
+        executor.execute {
+            try {
+                apiClient.testConfig(payload.baseUrl, payload.apiKey, payload.model)
+                runOnUiThread {
+                    lastKnownConfigStatus = apiClient.getConfigStatus()
+                    lastDiagnosticError = null
+                    lastDiagnosticSuccess = "当前输入的模型直连配置测试通过，但还没有保存。"
+                    updateStatus("配置测试通过。")
+                    renderDiagnostics()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    lastDiagnosticError = error.message.orEmpty()
+                    lastDiagnosticSuccess = null
+                    updateStatus("配置测试失败：${error.message}")
+                    renderDiagnostics()
+                }
+            }
+        }
+    }
+
+    private fun saveConfig() {
+        val payload = gatherPayload(requireApiKey = true) ?: return
+        updateStatus("正在保存配置...")
+        executor.execute {
+            try {
+                val saved = apiClient.saveConfig(payload.baseUrl, payload.apiKey, payload.model)
+                runOnUiThread {
+                    providerBaseUrlInput.setText(saved.baseUrl.orEmpty())
+                    modelInput.setText(saved.model.orEmpty())
+                    syncPresetSelection(saved.baseUrl)
+                    apiKeyInput.setText("")
+                    lastKnownConfigStatus = saved
+                    lastDiagnosticError = null
+                    lastDiagnosticSuccess = "模型直连配置已保存到本机。保存操作不再依赖联网测试；如需确认连通性，请单独点击“测试配置”。"
+                    updateStatus("配置已保存，尚未联网验证。")
+                    renderDiagnostics()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    lastDiagnosticError = error.message.orEmpty()
+                    lastDiagnosticSuccess = null
+                    updateStatus("保存失败：${error.message}")
+                    renderDiagnostics()
+                }
+            }
+        }
+    }
+
+    private fun deleteConfig() {
+        updateStatus("正在删除配置...")
+        executor.execute {
+            try {
+                apiClient.deleteConfig()
+                runOnUiThread {
+                    providerBaseUrlInput.setText(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
+                    modelInput.setText(AppPreferences.DEFAULT_PROVIDER_MODEL)
+                    syncPresetSelection(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
+                    apiKeyInput.setText("")
+                    lastKnownConfigStatus = ConfigStatus(configured = false)
+                    lastDiagnosticError = null
+                    lastDiagnosticSuccess = "已删除本机保存的模型配置。"
+                    updateStatus("配置已删除。")
+                    renderDiagnostics()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    lastDiagnosticError = error.message.orEmpty()
+                    lastDiagnosticSuccess = null
+                    updateStatus("删除失败：${error.message}")
+                    renderDiagnostics()
+                }
+            }
+        }
+    }
+
+    private fun gatherPayload(requireApiKey: Boolean): SettingsPayload? {
+        providerBaseUrlInput.error = null
+        apiKeyInput.error = null
+        modelInput.error = null
+
+        val baseUrl = providerBaseUrlInput.text.toString().trim()
+        val apiKey = apiKeyInput.text.toString().trim()
+        val effectiveApiKey = apiKey.ifBlank { preferences.getProviderApiKey().trim() }
+        val model = modelInput.text.toString().trim()
+
+        var hasError = false
+
+        if (baseUrl.isBlank()) {
+            providerBaseUrlInput.error = "请填写模型服务地址"
+            hasError = true
+        } else if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
+            providerBaseUrlInput.error = "模型服务地址需要以 http:// 或 https:// 开头"
+            hasError = true
+        }
+
+        if (requireApiKey && effectiveApiKey.isBlank()) {
+            apiKeyInput.error = "请填写 API Key"
+            hasError = true
+        }
+
+        if (model.isBlank()) {
+            modelInput.error = "请填写模型名称"
+            hasError = true
+        }
+
+        if (hasError) {
+            lastDiagnosticError = "输入项还不完整，请先修正带红字的字段。"
+            lastDiagnosticSuccess = null
+            updateStatus("请先修正输入项。")
+            renderDiagnostics()
+            return null
+        }
+
+        return SettingsPayload(baseUrl, effectiveApiKey, model)
+    }
+
+    private fun updateStatus(message: String) {
+        statusText.text = "状态：$message"
+    }
+
+    private fun renderDiagnostics() {
+        val providerUrl = providerBaseUrlInput.text.toString().trim()
+        val model = modelInput.text.toString().trim()
+        val configured = lastKnownConfigStatus?.configured == true
+
+        diagnosticsText.text = buildString {
+            appendLine("直连模式")
+            appendLine("当前版本不再依赖 screenask-server，所有请求都会直接从手机发往模型服务。")
+            appendLine()
+
+            appendLine("模型服务")
+            appendLine(describeProviderTarget(providerUrl))
+            appendLine()
+
+            appendLine("模型信息")
+            appendLine(
+                if (model.isBlank()) {
+                    "当前还没有填写模型名称。"
+                } else {
+                    "模型名称：$model"
+                }
+            )
+            lastKnownConfigStatus?.maskedApiKey?.takeIf { it.isNotBlank() }?.let { maskedApiKey ->
+                appendLine("已保存的 API Key：$maskedApiKey")
+            }
+            if (configured) {
+                appendLine(
+                    lastKnownConfigStatus?.lastValidatedAt
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { lastValidatedAt -> "最近一次验证时间：$lastValidatedAt" }
+                        ?: "最近一次验证时间：尚未验证"
+                )
+            }
+            appendLine(if (configured) "当前状态：已保存配置。" else "当前状态：未保存配置。")
+            appendLine()
+
+            lastDiagnosticSuccess?.let { success ->
+                appendLine("最近一次结果")
+                appendLine(success)
+                appendLine()
+            }
+
+            lastDiagnosticError?.takeIf { it.isNotBlank() }?.let { error ->
+                appendLine("最近一次失败")
+                appendLine(error)
+                appendLine()
+            }
+
+            appendLine("排查建议")
+            buildSuggestions(providerUrl, model, lastDiagnosticError).forEach { suggestion ->
+                appendLine("• $suggestion")
+            }
+        }.trim()
+    }
+
+    private fun describeProviderTarget(providerUrl: String): String {
+        if (providerUrl.isBlank()) {
+            return "还没有填写模型服务地址。"
+        }
+
+        val normalized = providerUrl.lowercase(Locale.ROOT)
+        return when {
+            normalized.contains("dashscope.aliyuncs.com") || normalized.contains("dashscope-intl.aliyuncs.com") || normalized.contains("dashscope-us.aliyuncs.com") -> {
+                "当前地址：$providerUrl\n检测到千问 DashScope / Model Studio OpenAI-compatible 地址；请使用阿里云百炼或 Alibaba Model Studio 的 API Key。"
+            }
+
+            normalized.contains("generativelanguage.googleapis.com") -> {
+                "当前地址：$providerUrl\n检测到 Gemini OpenAI 兼容地址；如果失败，优先检查当前手机网络是否能直接访问 Google 接口。"
+            }
+
+            normalized.contains("api.openai.com") -> {
+                "当前地址：$providerUrl\n检测到 OpenAI 官方 OpenAI-compatible 地址。"
+            }
+
+            else -> {
+                "当前地址：$providerUrl"
+            }
+        }
+    }
+
+    private fun buildSuggestions(
+        providerUrl: String,
+        model: String,
+        errorMessage: String?
+    ): List<String> {
+        val suggestions = mutableListOf<String>()
+        val normalizedProviderUrl = providerUrl.lowercase(Locale.ROOT)
+        val normalizedError = errorMessage.orEmpty().lowercase(Locale.ROOT)
+
+        if (providerUrl.isBlank()) {
+            suggestions += "先填写一个可访问的 OpenAI-compatible 模型服务地址。"
+        } else if (normalizedProviderUrl.contains("dashscope")) {
+            suggestions += "千问国内账号通常用 `https://dashscope.aliyuncs.com/compatible-mode/v1`；国际账号按地域选择 `dashscope-intl` 或 `dashscope-us`。"
+            suggestions += "美国地域的千问模型名通常带 `-us` 后缀，例如 `qwen-plus-us`。"
+            suggestions += "如果返回模型不支持图片输入，App 会尽量退回 OCR 文字继续提问；也可以在模型名称里手动填入你账号可用的视觉模型。"
+        } else if (normalizedProviderUrl.contains("generativelanguage.googleapis.com")) {
+            suggestions += "Gemini 直连失败时，先确认当前手机网络本身能访问 Google 服务。"
+        }
+
+        if (model.isBlank()) {
+            suggestions += "补全模型名称，例如 `qwen-plus`、`gemini-2.5-flash`、`gpt-4.1-mini` 这类 provider 支持的模型名。"
+        }
+
+        when {
+            normalizedError.contains("unknownhost") || normalizedError.contains("无法解析") -> {
+                suggestions += "这是域名解析失败。先检查当前网络、DNS，或确认服务地址是否拼写正确。"
+            }
+
+            normalizedError.contains("timeout") || normalizedError.contains("超时") -> {
+                suggestions += "这是网络超时。优先确认当前手机或模拟器网络能直连目标模型服务。"
+            }
+
+            normalizedError.contains("无法连接") || normalizedError.contains("failed to connect") || normalizedError.contains("connection refused") -> {
+                suggestions += "模型服务地址不可达。检查 base URL、端口、线路可达性，以及服务端是否真的开放对外访问。"
+            }
+
+            normalizedError.contains("connection reset") || normalizedError.contains("连接被对端重置") -> {
+                suggestions += "这是连接被对端重置。优先检查 base URL 是否填写到 provider 的 OpenAI-compatible 根路径，例如 OpenAI 用 /v1、Gemini 用 /v1beta/openai；其次检查当前网络、代理或证书链是否会中途断开 TLS。"
+            }
+
+            normalizedError.contains("tls") || normalizedError.contains("ssl") || normalizedError.contains("证书") -> {
+                suggestions += "这是证书/TLS 问题。优先使用有效 HTTPS 证书，避免自签名证书。"
+            }
+
+            normalizedError.contains("api key") || normalizedError.contains("401") || normalizedError.contains("403") || normalizedError.contains("unauthorized") -> {
+                suggestions += "优先检查 API Key 是否有效、是否有权限访问这个模型。"
+            }
+
+            normalizedError.contains("model") && normalizedError.contains("not") -> {
+                suggestions += "模型名称可能不正确，去 provider 后台确认可用模型名再重试。"
+            }
+        }
+
+        if (suggestions.isEmpty()) {
+            suggestions += "先点一次“测试配置”，如果失败，通常可以直接定位到网络可达性、模型名或 API Key。"
+        }
+
+        return suggestions
+    }
+
+    private data class SettingsPayload(
+        val baseUrl: String,
+        val apiKey: String,
+        val model: String
+    )
+
+    private data class ProviderPreset(
+        val label: String,
+        val baseUrl: String
+    )
+}

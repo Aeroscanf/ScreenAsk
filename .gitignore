@@ -1,0 +1,23 @@
+# Node
+node_modules/
+dist/
+.env
+
+# Android / Gradle
+.gradle/
+build/
+local.properties
+captures/
+*.iml
+.android-home/
+android-app/keystore.properties
+*.jks
+*.keystore
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+Thumbs.db
+Desktop.ini

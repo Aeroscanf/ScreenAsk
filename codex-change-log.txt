@@ -1,0 +1,90 @@
+2026-04-06 23:31:32
+goal: Fix overlay capture failures on image/full-screen pages and unsupported apps.
+reason: Real-device tests showed overlays could still interfere with capture and some apps returned blank/protected frames.
+files changed: android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayService.kt; android-app/app/src/main/java/com/screenask/assistant/capture/ScreenCaptureService.kt; android-app/app/src/main/java/com/screenask/assistant/network/ScreenAskApiClient.kt
+result: Overlay capture now hides touch interception more completely, persistent capture requires a fresh frame, and protected/blank content returns clearer errors.
+unresolved issues: Some apps may still render content that MediaProjection cannot access.
+
+2026-04-06 23:31:32
+goal: Improve screenshot fidelity for model analysis and reduce false OCR-only results.
+reason: The assistant was often reasoning from incomplete OCR text instead of the actual screenshot content.
+files changed: android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayAssistCoordinator.kt; android-app/app/src/main/java/com/screenask/assistant/capture/ScreenCaptureService.kt; android-app/app/src/main/java/com/screenask/assistant/network/BitmapDataUrlEncoder.kt
+result: Screenshot images are included consistently in analysis requests, stale frames are rejected, and image encoding settings were tuned for better detail.
+unresolved issues: Some app pages may still appear blurry if the system-captured frame itself lacks detail.
+
+2026-04-06 23:31:32
+goal: Reduce time from capture trigger to final result.
+reason: Clicking ask/translate felt slow before the panel expanded and before the result returned.
+files changed: android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayAssistCoordinator.kt; android-app/app/src/main/java/com/screenask/assistant/capture/ScreenCaptureService.kt; android-app/app/src/main/java/com/screenask/assistant/ocr/MlKitOcrEngine.kt; android-app/app/src/main/java/com/screenask/assistant/network/ScreenAskApiClient.kt
+result: Added ScreenAskPerf timing logs, ran image encoding in parallel with OCR, and shortened the capture fallback wait.
+unresolved issues: Network model latency is still likely the largest remaining variable.
+
+2026-04-06 23:31:32
+goal: Distinguish blurry captures from protected content and improve OCR on soft screenshots.
+reason: Some in-app captures stayed readable on the main screen but looked blurry inside specific apps, causing poor model results.
+files changed: android-app/app/src/main/java/com/screenask/assistant/capture/CapturedFrameInspector.kt; android-app/app/src/main/java/com/screenask/assistant/capture/ScreenCaptureService.kt; android-app/app/src/main/java/com/screenask/assistant/ocr/MlKitOcrEngine.kt
+result: Added blur detection metrics, separate blurry-frame messaging/logging, and a light OCR upscaling path for blurry small screenshots.
+unresolved issues: If the original MediaProjection frame is intrinsically low-detail, a different capture strategy may still be needed.
+
+2026-04-06 23:49:58
+goal: Keep ScreenAsk usable when full-screen image viewers hide or crowd out the floating overlay.
+reason: Some apps hide TYPE_APPLICATION_OVERLAY windows or make them hard to reach in edge-to-edge image pages.
+files changed: android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayService.kt; android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayActionActivity.kt; android-app/app/src/main/AndroidManifest.xml
+result: Added a notification fallback entry, a transparent full-screen control activity for ask/translate/reveal actions, safer overlay positioning away from gesture edges, and singleTask launch handling for the fallback activity.
+unresolved issues: If a host app force-hides overlays again after the fallback activity closes, users may still need to operate through the fallback entry instead of the floating ball.
+
+2026-04-07 17:07:22
+goal: Improve OCR reliability on blurry in-app screenshots and separate recoverable blur from severe low-quality captures.
+reason: The capture path was preserving full resolution, but OCR input handling was too weak and the service treated all blur the same.
+files changed: android-app/app/src/main/java/com/screenask/assistant/capture/CapturedFrameInspector.kt; android-app/app/src/main/java/com/screenask/assistant/capture/ScreenCaptureService.kt; android-app/app/src/main/java/com/screenask/assistant/ocr/MlKitOcrEngine.kt
+result: Added separate flags for OCR enhancement vs severe low-quality capture, let recoverable blurry frames reach OCR, and added a second OCR pass with upscaling plus high-contrast grayscale preprocessing.
+unresolved issues: Apps that return genuinely degraded MediaProjection frames will still show a low-quality warning instead of a normal OCR result.
+
+2026-04-07 22:04:23
+goal: Let model configuration save locally even when live provider testing fails, and surface clearer network/provider errors.
+reason: Saving a provider config was blocked by the pre-save connectivity test, so transient TLS/network/provider issues showed up as a save failure.
+files changed: android-app/app/src/main/java/com/screenask/assistant/settings/SettingsActivity.kt; android-app/app/src/main/java/com/screenask/assistant/network/ScreenAskApiClient.kt; android-app/app/src/main/java/com/screenask/assistant/data/AppPreferences.kt
+result: Saving now persists normalized config without forcing a live test, successful tests only update the validation timestamp for the currently saved config, and Connection reset/TLS/provider-path problems now show clearer guidance.
+unresolved issues: A saved but untested config can still be unusable at runtime until the user runs Test Config or attempts a real assist request.
+
+2026-04-07 22:17:40
+goal: Reduce screenshot blur for dense in-app pages and improve OCR on soft captures.
+reason: The capture path preserved most raw pixels, but real-device screenshots were still losing detail through model image scaling/compression and OCR enhancement was not aggressive enough for soft app frames.
+files changed: android-app/app/src/main/java/com/screenask/assistant/capture/ScreenCaptureService.kt; android-app/app/src/main/java/com/screenask/assistant/capture/CapturedFrameInspector.kt; android-app/app/src/main/java/com/screenask/assistant/ocr/MlKitOcrEngine.kt; android-app/app/src/main/java/com/screenask/assistant/network/BitmapDataUrlEncoder.kt
+result: Capture now uses real display metrics when available, bitmap conversion avoids an unnecessary padded copy, blur enhancement triggers more readily, OCR preprocessing now upscales plus sharpens text, and model-bound screenshots keep more resolution with lighter scaling and less lossy JPEG settings.
+unresolved issues: If a target app itself returns degraded MediaProjection frames, the app will still surface the low-quality warning instead of pretending OCR/model analysis is reliable.
+
+2026-04-07 22:43:37
+goal: Improve OCR on blurry dense screenshots and stop sending clearly unreadable captures to the model as if they were valid text pages.
+reason: Real-device testing still showed blurry screenshots where full-frame OCR stayed too weak and translation fell back to an unreadable image.
+files changed: android-app/app/src/main/java/com/screenask/assistant/ocr/OcrEngine.kt; android-app/app/src/main/java/com/screenask/assistant/ocr/MlKitOcrEngine.kt; android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayAssistCoordinator.kt
+result: OCR now tries original full-frame recognition, enhanced full-frame recognition, and a tiled pass over enlarged bands; if all passes still indicate an unreadable low-quality capture, the overlay reports a clear OCR/quality error instead of forwarding the blurry screenshot to the model.
+unresolved issues: If the source app returns a heavily degraded MediaProjection frame, OCR still cannot recover text and the user must switch pages, zoom in, or use a non-protected view.
+
+2026-05-02 19:26:02
+goal: Keep overlay ask/translate in the floating flow without jumping back to the app, and make long AI/error results readable.
+reason: Ask/translate was still triggering app/permission transitions in some cases, result expansion felt slow, and provider failures were hard to distinguish from missing UI.
+files changed: android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayService.kt; android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayActionActivity.kt; android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayComposerActivity.kt; android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayAssistCoordinator.kt; android-app/app/src/main/java/com/screenask/assistant/capture/ScreenCaptureService.kt; android-app/app/src/main/java/com/screenask/assistant/network/ScreenAskApiClient.kt; android-app/app/src/main/java/com/screenask/assistant/network/BitmapDataUrlEncoder.kt; android-app/app/src/main/res/layout/overlay_panel.xml
+result: Capture authorization is warmed up from overlay startup, ask/translate no longer launch the permission bridge directly, capture fallback/overlay re-expansion is faster, the result panel only shows the AI/error body in a scrollable half-screen surface, provider network errors include OCR context, provider requests retry transient network failures once, and screenshot payloads are reduced for stability.
+unresolved issues: Android still requires a visible system MediaProjection authorization flow once per session, and real model replies still depend on provider network/API-key/model availability.
+
+2026-05-02 19:26:02
+goal: Add Qwen/DashScope API support and make provider/model setup selectable from settings.
+reason: Manually entering provider base URLs and model names was error-prone, and the app needed a first-class Qwen option for domestic and international API endpoints.
+files changed: android-app/app/src/main/java/com/screenask/assistant/data/AppPreferences.kt; android-app/app/src/main/java/com/screenask/assistant/settings/SettingsActivity.kt; android-app/app/src/main/java/com/screenask/assistant/network/ScreenAskApiClient.kt
+result: Settings now has API and model preset spinners for Qwen China, Qwen Singapore, Qwen US, OpenAI, Gemini, and custom OpenAI-compatible providers; defaults now use Qwen China with qwen-plus; diagnostics include DashScope-specific URL/model guidance; and screenshot image parts are sent only to models that look vision-capable so Qwen text models can rely on OCR text without image_url failures.
+unresolved issues: Available Qwen model names can differ by region/account and should still be verified with the user's Alibaba Cloud/Model Studio console when a preset model is rejected.
+
+2026-05-02 19:43:06
+goal: Clean unused local/generated project files after producing the debug APK.
+reason: Temporary build tools, Gradle caches, Android build outputs, and orphaned server dependencies were taking up significant space and were not needed for source review or APK installation.
+files changed: removed .jdk; removed .android-home; removed .gradle-home; removed android-app/.gradle; removed android-app/.kotlin; removed android-app/build; removed android-app/app/build; removed server/node_modules; removed empty server directory; added dist/pingwen-v1.0.0-debug.apk as the preserved install artifact
+result: Project size was reduced to about 56 MB, with the current debug APK preserved at dist/pingwen-v1.0.0-debug.apk.
+unresolved issues: Future local Android builds on this machine still require a Java/JDK installation or another temporary JDK download because the cleanup removed the project-local temporary JDK.
+
+2026-05-03 18:35:10
+goal: Improve first-use overlay state, screenshot clarity, and model recognition for text-heavy images.
+reason: The overlay could stay on a preparation status after startup, capture/OCR felt slow, and text in screenshots was too blurry or not sent to the model when using non-vision defaults.
+files changed: android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayAssistCoordinator.kt; android-app/app/src/main/java/com/screenask/assistant/network/BitmapDataUrlEncoder.kt; android-app/app/src/main/java/com/screenask/assistant/network/ScreenAskApiClient.kt; android-app/app/src/main/java/com/screenask/assistant/data/AppPreferences.kt; android-app/app/src/main/java/com/screenask/assistant/settings/SettingsActivity.kt; android-app/app/src/main/java/com/screenask/assistant/capture/ScreenCaptureService.kt; android-app/app/src/main/java/com/screenask/assistant/overlay/OverlayService.kt
+result: Overlay status now starts from a ready message, default Qwen model switched to qwen-vl-plus, vision-capable models skip slow OCR and receive a high-resolution PNG screenshot directly, non-vision models fall back to OCR text, capture waits were shortened, and a fresh debug APK was built and copied to dist/pingwen-v1.0.0-debug.apk.
+unresolved issues: The APK was build/signature verified locally, but no connected Android device was available for real screenshot quality testing; provider-side support for qwen-vl model names may still vary by account/region.
