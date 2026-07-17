@@ -35,6 +35,7 @@ class ScreenAskApiClient(
             configured = baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank(),
             baseUrl = baseUrl.ifBlank { null },
             model = model.ifBlank { null },
+            inputMode = preferences.getModelInputMode(),
             maskedApiKey = apiKey.takeIf { it.isNotBlank() }?.let(::maskApiKey),
             lastValidatedAt = preferences.getProviderLastValidatedAt()
         )
@@ -130,8 +131,11 @@ class ScreenAskApiClient(
         val messages = ProviderPromptBuilder.buildMessages(effectiveRequest)
         val hasImage = !effectiveRequest.screenshotDataUrl.isNullOrBlank()
         val maxTokens = maxTokensForOperation(effectiveRequest.operation, hasImage)
+        val requestOptions = requestOptionsFor(prepared.baseUrl, effectiveRequest.operation)
         var firstTokenDelivered = false
         val forwardingCallbacks = object : AssistStreamCallbacks {
+            override fun onThinkingStarted() = callbacks.onThinkingStarted()
+
             override fun onFirstToken() {
                 firstTokenDelivered = true
                 callbacks.onFirstToken()
@@ -161,7 +165,8 @@ class ScreenAskApiClient(
                 temperature = 0.2,
                 maxTokens = maxTokens,
                 timeoutMs = 45_000,
-                callbacks = forwardingCallbacks
+                callbacks = forwardingCallbacks,
+                requestOptions = requestOptions
             )
         } catch (error: Exception) {
             if (firstTokenDelivered) {
@@ -175,7 +180,8 @@ class ScreenAskApiClient(
                 messages = messages,
                 temperature = 0.2,
                 maxTokens = maxTokens,
-                timeoutMs = 45_000
+                timeoutMs = 45_000,
+                requestOptions = requestOptions
             )
             callbacks.onFirstToken()
             callbacks.onDelta(fallbackContent)
@@ -204,7 +210,8 @@ class ScreenAskApiClient(
         temperature: Double,
         maxTokens: Int?,
         timeoutMs: Int,
-        allowEmptyContent: Boolean = false
+        allowEmptyContent: Boolean = false,
+        requestOptions: ProviderRequestOptions = ProviderRequestOptions()
     ): String {
         val requestUrl = "${normalizeBaseUrl(baseUrl)}/chat/completions"
         val requestStartedAtMs = SystemClock.elapsedRealtime()
@@ -213,7 +220,8 @@ class ScreenAskApiClient(
             messages = messages,
             temperature = temperature,
             maxTokens = maxTokens,
-            stream = false
+            stream = false,
+            requestOptions = requestOptions
         )
 
         var attempt = 1
@@ -270,7 +278,8 @@ class ScreenAskApiClient(
         temperature: Double,
         maxTokens: Int?,
         timeoutMs: Int,
-        callbacks: AssistStreamCallbacks
+        callbacks: AssistStreamCallbacks,
+        requestOptions: ProviderRequestOptions = ProviderRequestOptions()
     ): String {
         val requestUrl = "${normalizeBaseUrl(baseUrl)}/chat/completions"
         val requestStartedAtMs = SystemClock.elapsedRealtime()
@@ -279,7 +288,8 @@ class ScreenAskApiClient(
             messages = messages,
             temperature = temperature,
             maxTokens = maxTokens,
-            stream = true
+            stream = true,
+            requestOptions = requestOptions
         )
 
         var attempt = 1
@@ -303,6 +313,8 @@ class ScreenAskApiClient(
                     }
 
                     val contentBuilder = StringBuilder()
+                    var providerEventSeen = false
+                    var thinkingSeen = false
                     val body = activeResponse.body ?: throw IllegalStateException("模型返回为空。")
                     BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
                         while (true) {
@@ -320,7 +332,15 @@ class ScreenAskApiClient(
                             }
 
                             val delta = extractStreamingDelta(parseJsonObject(data))
-                            if (delta.isBlank()) {
+                            if (!providerEventSeen && (delta.content.isNotBlank() || delta.reasoning.isNotBlank())) {
+                                providerEventSeen = true
+                                Log.d(PERF_TAG, "provider streaming first event in ${SystemClock.elapsedRealtime() - requestStartedAtMs}ms")
+                            }
+                            if (!thinkingSeen && delta.reasoning.isNotBlank()) {
+                                thinkingSeen = true
+                                callbacks.onThinkingStarted()
+                            }
+                            if (delta.content.isBlank()) {
                                 continue
                             }
 
@@ -333,8 +353,8 @@ class ScreenAskApiClient(
                                 )
                                 callbacks.onFirstToken()
                             }
-                            contentBuilder.append(delta)
-                            callbacks.onDelta(delta)
+                            contentBuilder.append(delta.content)
+                            callbacks.onDelta(delta.content)
                         }
                     }
 
@@ -375,17 +395,17 @@ class ScreenAskApiClient(
         return contentValueToText(message.opt("content")).trim()
     }
 
-    private fun extractStreamingDelta(payload: JSONObject): String {
-        val choices = payload.optJSONArray("choices") ?: return ""
-        val first = choices.optJSONObject(0) ?: return ""
+    internal fun extractStreamingDelta(payload: JSONObject): StreamingDelta {
+        val choices = payload.optJSONArray("choices") ?: return StreamingDelta()
+        val first = choices.optJSONObject(0) ?: return StreamingDelta()
         val delta = first.optJSONObject("delta")
         val deltaText = contentValueToText(delta?.opt("content"))
-        if (deltaText.isNotBlank()) {
-            return deltaText
-        }
-
+        val reasoningText = contentValueToText(delta?.opt("reasoning_content"))
         val message = first.optJSONObject("message")
-        return contentValueToText(message?.opt("content"))
+        return StreamingDelta(
+            content = deltaText.ifBlank { contentValueToText(message?.opt("content")) },
+            reasoning = reasoningText.ifBlank { contentValueToText(message?.opt("reasoning_content")) }
+        )
     }
 
     private fun contentValueToText(value: Any?): String {
@@ -415,7 +435,8 @@ class ScreenAskApiClient(
         messages: List<ProviderMessage>,
         temperature: Double,
         maxTokens: Int?,
-        stream: Boolean
+        stream: Boolean,
+        requestOptions: ProviderRequestOptions = ProviderRequestOptions()
     ): JSONObject {
         return JSONObject()
             .put("model", model)
@@ -430,6 +451,8 @@ class ScreenAskApiClient(
                 if (maxTokens != null) {
                     put("max_tokens", maxTokens)
                 }
+                requestOptions.enableThinking?.let { put("enable_thinking", it) }
+                requestOptions.thinkingBudget?.let { put("thinking_budget", it) }
             }
     }
 
@@ -459,7 +482,9 @@ class ScreenAskApiClient(
         }
 
         val screenshotDataUrl =
-            request.screenshotDataUrl?.takeIf { shouldSendScreenshotForModel(model) }
+            request.screenshotDataUrl?.takeIf {
+                ModelCapabilityResolver.acceptsImages(model, preferences.getModelInputMode())
+            }
         val compactText = compactOcrText(request.rawText, request.operation)
         if (compactText.isBlank() && screenshotDataUrl.isNullOrBlank()) {
             val modelHint = if (!request.screenshotDataUrl.isNullOrBlank()) {
@@ -742,6 +767,28 @@ class ScreenAskApiClient(
         val request: AssistRequest
     )
 
+    data class StreamingDelta(
+        val content: String = "",
+        val reasoning: String = ""
+    )
+
+    private fun requestOptionsFor(baseUrl: String, operation: AssistOperation): ProviderRequestOptions {
+        if (!isAlibabaOfficialEndpoint(baseUrl)) return ProviderRequestOptions()
+        return if (operation == AssistOperation.QUIZ_ANALYZE) {
+            ProviderRequestOptions(enableThinking = true, thinkingBudget = 1024)
+        } else {
+            ProviderRequestOptions(enableThinking = false)
+        }
+    }
+
+    private fun isAlibabaOfficialEndpoint(baseUrl: String): Boolean {
+        val normalized = baseUrl.lowercase(Locale.ROOT)
+        return normalized.contains("dashscope.aliyuncs.com") ||
+            normalized.contains("maas.aliyuncs.com") ||
+            normalized.contains("dashscope-intl.aliyuncs.com") ||
+            normalized.contains("dashscope-us.aliyuncs.com")
+    }
+
     companion object {
         private const val PERF_TAG = "ScreenAskPerf"
         private const val PROVIDER_REQUEST_MAX_ATTEMPTS = 2
@@ -758,13 +805,7 @@ class ScreenAskApiClient(
             .build()
 
         fun shouldSendScreenshotForModel(model: String): Boolean {
-            val normalized = model.lowercase(Locale.ROOT)
-            return normalized.contains("vl") ||
-                normalized.contains("vision") ||
-                normalized.contains("omni") ||
-                normalized.contains("gemini") ||
-                normalized.contains("gpt-4o") ||
-                normalized.contains("gpt-4.1")
+            return ModelCapabilityResolver.isKnownVisionModel(model)
         }
     }
 }

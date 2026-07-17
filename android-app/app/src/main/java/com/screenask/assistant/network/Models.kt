@@ -1,11 +1,13 @@
 package com.screenask.assistant.network
 
 import com.screenask.assistant.ai.AssistOperation
+import com.screenask.assistant.settings.ModelInputMode
 
 data class ConfigStatus(
     val configured: Boolean,
     val baseUrl: String? = null,
     val model: String? = null,
+    val inputMode: ModelInputMode = ModelInputMode.AUTO,
     val maskedApiKey: String? = null,
     val lastValidatedAt: String? = null
 )
@@ -39,7 +41,13 @@ data class ProviderMessagePart(
 )
 
 interface AssistStreamCallbacks {
+    fun onThinkingStarted() = Unit
     fun onFirstToken() = Unit
     fun onDelta(delta: String) = Unit
     fun onComplete(content: String) = Unit
 }
+
+data class ProviderRequestOptions(
+    val enableThinking: Boolean? = null,
+    val thinkingBudget: Int? = null
+)

@@ -13,6 +13,7 @@ import com.screenask.assistant.network.AssistRequest
 import com.screenask.assistant.network.AssistResult
 import com.screenask.assistant.network.AssistStreamCallbacks
 import com.screenask.assistant.network.BitmapDataUrlEncoder
+import com.screenask.assistant.network.ModelCapabilityResolver
 import com.screenask.assistant.network.ScreenAskApiClient
 import com.screenask.assistant.ocr.LowQualityImageException
 import com.screenask.assistant.ocr.MlKitOcrEngine
@@ -126,8 +127,10 @@ object OverlayAssistCoordinator {
             "capture delivered size=${bitmap.width}x${bitmap.height}"
         )
         val preferences = AppPreferences(context)
-        val modelAcceptsScreenshot =
-            ScreenAskApiClient.shouldSendScreenshotForModel(preferences.getProviderModel())
+        val modelAcceptsScreenshot = ModelCapabilityResolver.acceptsImages(
+            preferences.getProviderModel(),
+            preferences.getModelInputMode()
+        )
         if (modelAcceptsScreenshot) {
             submitVisualAssist(context, requestToken, operation, userPrompt, bitmap)
             return
@@ -297,6 +300,12 @@ object OverlayAssistCoordinator {
             val result = apiClient.assistStreaming(
                 request,
                 object : AssistStreamCallbacks {
+                    override fun onThinkingStarted() {
+                        if (!isRequestCurrent(requestToken)) return
+                        updateStatus("模型正在思考...")
+                        logPerf(requestToken, "first provider reasoning event")
+                    }
+
                     override fun onFirstToken() {
                         if (!isRequestCurrent(requestToken)) {
                             return

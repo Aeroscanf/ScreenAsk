@@ -34,6 +34,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var providerPresetSpinner: Spinner
     private lateinit var statusText: TextView
     private lateinit var diagnosticsText: TextView
+    private val inputModeButtons = mutableMapOf<ModelInputMode, Button>()
+    private var selectedInputMode = ModelInputMode.AUTO
 
     private var lastKnownConfigStatus: ConfigStatus? = null
     private var lastDiagnosticError: String? = null
@@ -103,6 +105,10 @@ class SettingsActivity : AppCompatActivity() {
         )
         modelInput = createInput("模型名称", InputType.TYPE_CLASS_TEXT)
         providerPresetSpinner = createSpinner()
+        val inputModeCard = createCard("模型输入方式").apply {
+            addView(createBodyText("自动模式会识别 Qwen3.5、Qwen-VL、Gemini 和 GPT 视觉模型；判断不准时可手动覆盖。"))
+            addView(createInputModeSelector())
+        }
 
         val quickTipsCard = createCard("直连说明").apply {
             addView(
@@ -183,6 +189,7 @@ class SettingsActivity : AppCompatActivity() {
             addView(providerBaseUrlInput)
             addView(apiKeyInput)
             addView(modelInput)
+            addView(inputModeCard)
             addView(btnApplyCurrentPreset)
             addView(btnTestConfig)
             addView(btnSaveConfig)
@@ -220,6 +227,33 @@ class SettingsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = (12 * dp).toInt() }
+        }
+    }
+
+    private fun createInputModeSelector(): LinearLayout {
+        val dp = resources.displayMetrics.density
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            ModelInputMode.entries.forEachIndexed { index, mode ->
+                val button = createButton(mode.label, mode == selectedInputMode) {
+                    selectInputMode(mode)
+                }
+                button.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index > 0) marginStart = (6 * dp).toInt()
+                }
+                inputModeButtons[mode] = button
+                addView(button)
+            }
+        }
+    }
+
+    private fun selectInputMode(mode: ModelInputMode) {
+        selectedInputMode = mode
+        inputModeButtons.forEach { (candidate, button) ->
+            ScreenAskUi.applyButtonStyle(
+                button,
+                if (candidate == mode) ScreenAskUi.ButtonStyle.Primary else ScreenAskUi.ButtonStyle.Secondary
+            )
         }
     }
 
@@ -361,6 +395,7 @@ class SettingsActivity : AppCompatActivity() {
                     syncPresetSelection(status.baseUrl ?: AppPreferences.DEFAULT_PROVIDER_BASE_URL)
                     apiKeyInput.setText("")
                     lastKnownConfigStatus = status
+                    selectInputMode(status.inputMode)
                     lastDiagnosticError = null
                     lastDiagnosticSuccess = if (status.configured) {
                         "已读取本机保存的模型配置。"
@@ -417,6 +452,7 @@ class SettingsActivity : AppCompatActivity() {
         updateStatus("正在保存配置...")
         executor.execute {
             try {
+                preferences.saveModelInputMode(selectedInputMode)
                 val saved = apiClient.saveConfig(payload.baseUrl, payload.apiKey, payload.model)
                 runOnUiThread {
                     providerBaseUrlInput.setText(saved.baseUrl.orEmpty())
@@ -451,6 +487,8 @@ class SettingsActivity : AppCompatActivity() {
                     syncPresetSelection(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
                     apiKeyInput.setText("")
                     lastKnownConfigStatus = ConfigStatus(configured = false)
+                    selectInputMode(ModelInputMode.AUTO)
+                    preferences.saveModelInputMode(ModelInputMode.AUTO)
                     lastDiagnosticError = null
                     lastDiagnosticSuccess = "已删除本机保存的模型配置。"
                     updateStatus("配置已删除。")

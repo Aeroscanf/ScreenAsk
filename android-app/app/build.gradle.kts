@@ -6,8 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionCode = 2
-val appVersionName = "1.0.0"
+val appVersionCode = 3
+val appVersionName = "1.1.0"
 val appArtifactName = "pingwen-v$appVersionName"
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -26,7 +26,7 @@ android {
 
     defaultConfig {
         applicationId = "com.screenask.assistant"
-        minSdk = 29
+        minSdk = 30
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName

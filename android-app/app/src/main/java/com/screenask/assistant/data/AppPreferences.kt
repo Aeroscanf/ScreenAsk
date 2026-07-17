@@ -2,6 +2,7 @@ package com.screenask.assistant.data
 
 import android.content.Context
 import com.screenask.assistant.ocr.OcrResult
+import com.screenask.assistant.settings.ModelInputMode
 
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("screenask_prefs", Context.MODE_PRIVATE)
@@ -11,6 +12,14 @@ class AppPreferences(context: Context) {
     fun getProviderApiKey(): String = prefs.getString(KEY_PROVIDER_API_KEY, "") ?: ""
 
     fun getProviderModel(): String = prefs.getString(KEY_PROVIDER_MODEL, "") ?: ""
+
+    fun getModelInputMode(): ModelInputMode = runCatching {
+        ModelInputMode.valueOf(prefs.getString(KEY_MODEL_INPUT_MODE, ModelInputMode.AUTO.name).orEmpty())
+    }.getOrDefault(ModelInputMode.AUTO)
+
+    fun saveModelInputMode(mode: ModelInputMode) {
+        prefs.edit().putString(KEY_MODEL_INPUT_MODE, mode.name).apply()
+    }
 
     fun getProviderLastValidatedAt(): String? = prefs.getString(KEY_PROVIDER_LAST_VALIDATED_AT, null)
 
@@ -89,6 +98,7 @@ class AppPreferences(context: Context) {
         private const val KEY_PROVIDER_BASE_URL = "provider_base_url"
         private const val KEY_PROVIDER_API_KEY = "provider_api_key"
         private const val KEY_PROVIDER_MODEL = "provider_model"
+        private const val KEY_MODEL_INPUT_MODE = "model_input_mode"
         private const val KEY_PROVIDER_LAST_VALIDATED_AT = "provider_last_validated_at"
         private const val KEY_LAST_OCR_TEXT = "last_ocr_text"
         private const val KEY_LAST_OCR_SCENE = "last_ocr_scene"
