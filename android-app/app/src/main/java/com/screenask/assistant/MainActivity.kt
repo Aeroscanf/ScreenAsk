@@ -26,6 +26,7 @@ import com.screenask.assistant.capture.CaptureResultBus
 import com.screenask.assistant.capture.ScreenCaptureService
 import com.screenask.assistant.capture.ScreenAskAccessibilityService
 import com.screenask.assistant.data.AppPreferences
+import com.screenask.assistant.data.LastOcrStore
 import com.screenask.assistant.network.AssistRequest
 import com.screenask.assistant.network.ScreenAskApiClient
 import com.screenask.assistant.ocr.MlKitOcrEngine
@@ -406,7 +407,7 @@ class MainActivity : AppCompatActivity() {
                             updateStatus("文字识别失败：${error.message}")
                         }
                         ocrResult.onSuccess { recognized ->
-                            preferences.saveLastOcr(recognized)
+                            LastOcrStore.result = recognized
                             ocrPreviewText.text = recognized.rawText
                             updateStatus("文字识别完成。")
 
@@ -422,7 +423,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun submitAssist(operation: AssistOperation, prompt: String) {
-        val rawText = preferences.getLastOcrText()
+        val lastOcr = LastOcrStore.result
+        val rawText = lastOcr?.rawText.orEmpty()
         if (rawText.isBlank()) {
             updateStatus("暂无可用的 OCR 结果，请先截图。")
             return
@@ -437,7 +439,7 @@ class MainActivity : AppCompatActivity() {
                     AssistRequest(
                         operation = operation,
                         rawText = rawText,
-                        scene = preferences.getLastOcrScene(),
+                        scene = lastOcr?.scene ?: "unknown",
                         userPrompt = prompt
                     )
                 )

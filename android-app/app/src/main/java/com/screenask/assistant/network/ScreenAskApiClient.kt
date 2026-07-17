@@ -699,6 +699,9 @@ class ScreenAskApiClient(
 
     private fun normalizeBaseUrl(raw: String): String {
         var normalized = raw.trim().trimEnd('/')
+        require(normalized.startsWith("https://", ignoreCase = true)) {
+            "为保护 API Key，模型服务地址必须使用 https://。"
+        }
         val suffixes = listOf("/chat/completions", "/models")
         suffixes.forEach { suffix ->
             if (normalized.endsWith(suffix, ignoreCase = true)) {

@@ -1,15 +1,38 @@
 package com.screenask.assistant.data
 
 import android.content.Context
-import com.screenask.assistant.ocr.OcrResult
 import com.screenask.assistant.settings.ModelInputMode
 
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("screenask_prefs", Context.MODE_PRIVATE)
+    private val secretStore = SecureSecretStore()
+
+    init {
+        prefs.edit()
+            .remove(KEY_LAST_OCR_TEXT)
+            .remove(KEY_LAST_OCR_SCENE)
+            .apply()
+    }
 
     fun getProviderBaseUrl(): String = prefs.getString(KEY_PROVIDER_BASE_URL, "") ?: ""
 
-    fun getProviderApiKey(): String = prefs.getString(KEY_PROVIDER_API_KEY, "") ?: ""
+    @Synchronized
+    fun getProviderApiKey(): String {
+        val encrypted = prefs.getString(KEY_PROVIDER_API_KEY_ENCRYPTED, null)
+        if (!encrypted.isNullOrBlank()) {
+            return decryptApiKey(encrypted)
+        }
+
+        val plaintext = prefs.getString(KEY_PROVIDER_API_KEY, "").orEmpty()
+        if (plaintext.isBlank()) return ""
+        val migrated = encryptApiKey(plaintext)
+        check(decryptApiKey(migrated) == plaintext) { "API Key 安全迁移校验失败，请重新输入。" }
+        prefs.edit()
+            .putString(KEY_PROVIDER_API_KEY_ENCRYPTED, migrated)
+            .remove(KEY_PROVIDER_API_KEY)
+            .commit()
+        return plaintext
+    }
 
     fun getProviderModel(): String = prefs.getString(KEY_PROVIDER_MODEL, "") ?: ""
 
@@ -30,9 +53,11 @@ class AppPreferences(context: Context) {
     }
 
     fun saveProviderConfig(baseUrl: String, apiKey: String, model: String, validatedAt: String? = null) {
+        val encryptedApiKey = encryptApiKey(apiKey.trim())
         val editor = prefs.edit()
             .putString(KEY_PROVIDER_BASE_URL, baseUrl.trim().trimEnd('/'))
-            .putString(KEY_PROVIDER_API_KEY, apiKey.trim())
+            .putString(KEY_PROVIDER_API_KEY_ENCRYPTED, encryptedApiKey)
+            .remove(KEY_PROVIDER_API_KEY)
             .putString(KEY_PROVIDER_MODEL, model.trim())
 
         if (validatedAt.isNullOrBlank()) {
@@ -58,21 +83,23 @@ class AppPreferences(context: Context) {
         prefs.edit()
             .remove(KEY_PROVIDER_BASE_URL)
             .remove(KEY_PROVIDER_API_KEY)
+            .remove(KEY_PROVIDER_API_KEY_ENCRYPTED)
             .remove(KEY_PROVIDER_MODEL)
             .remove(KEY_PROVIDER_LAST_VALIDATED_AT)
             .apply()
     }
 
-    fun saveLastOcr(result: OcrResult) {
-        prefs.edit()
-            .putString(KEY_LAST_OCR_TEXT, result.rawText)
-            .putString(KEY_LAST_OCR_SCENE, result.scene)
-            .apply()
+    private fun encryptApiKey(value: String): String = runCatching {
+        secretStore.encrypt(value)
+    }.getOrElse { error ->
+        throw IllegalStateException("无法使用系统密钥库保存 API Key，请重新解锁设备后再试。", error)
     }
 
-    fun getLastOcrText(): String = prefs.getString(KEY_LAST_OCR_TEXT, "") ?: ""
-
-    fun getLastOcrScene(): String = prefs.getString(KEY_LAST_OCR_SCENE, "unknown") ?: "unknown"
+    private fun decryptApiKey(value: String): String = runCatching {
+        secretStore.decrypt(value)
+    }.getOrElse { error ->
+        throw IllegalStateException("系统密钥库中的 API Key 已失效，请删除配置后重新输入。", error)
+    }
 
     fun getOverlayDraftPrompt(): String = prefs.getString(KEY_OVERLAY_DRAFT_PROMPT, "") ?: ""
 
@@ -97,6 +124,7 @@ class AppPreferences(context: Context) {
 
         private const val KEY_PROVIDER_BASE_URL = "provider_base_url"
         private const val KEY_PROVIDER_API_KEY = "provider_api_key"
+        private const val KEY_PROVIDER_API_KEY_ENCRYPTED = "provider_api_key_encrypted_v1"
         private const val KEY_PROVIDER_MODEL = "provider_model"
         private const val KEY_MODEL_INPUT_MODE = "model_input_mode"
         private const val KEY_PROVIDER_LAST_VALIDATED_AT = "provider_last_validated_at"

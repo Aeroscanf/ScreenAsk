@@ -9,6 +9,7 @@ import android.util.Log
 import com.screenask.assistant.ai.AssistOperation
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.data.AppPreferences
+import com.screenask.assistant.data.LastOcrStore
 import com.screenask.assistant.network.AssistRequest
 import com.screenask.assistant.network.AssistResult
 import com.screenask.assistant.network.AssistCallHandle
@@ -178,7 +179,7 @@ object OverlayAssistCoordinator {
                     requestToken,
                     "ocr accepted source=${recognized.source} rawTextLength=${recognized.rawText.length}"
                 )
-                preferences.saveLastOcr(recognized)
+                LastOcrStore.result = recognized
                 updateStatus("正在请求模型回答...")
                 submitAssistInternal(
                     context = context,

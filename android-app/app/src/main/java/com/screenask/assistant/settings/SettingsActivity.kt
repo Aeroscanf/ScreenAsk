@@ -520,8 +520,8 @@ class SettingsActivity : AppCompatActivity() {
         if (baseUrl.isBlank()) {
             providerBaseUrlInput.error = "请填写模型服务地址"
             hasError = true
-        } else if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
-            providerBaseUrlInput.error = "模型服务地址需要以 http:// 或 https:// 开头"
+        } else if (!baseUrl.startsWith("https://", ignoreCase = true)) {
+            providerBaseUrlInput.error = "为保护 API Key，模型服务地址必须以 https:// 开头"
             hasError = true
         }
 
