@@ -11,6 +11,7 @@ import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.network.AssistRequest
 import com.screenask.assistant.network.AssistResult
+import com.screenask.assistant.network.AssistCallHandle
 import com.screenask.assistant.network.AssistStreamCallbacks
 import com.screenask.assistant.network.BitmapDataUrlEncoder
 import com.screenask.assistant.network.ModelCapabilityResolver
@@ -42,6 +43,7 @@ object OverlayAssistCoordinator {
     private var activeRequestToken = 0
     private var activeRequestStartedAtMs = 0L
     private var finishPending = false
+    private var activeAssistCall: AssistCallHandle? = null
 
     fun attachUi(callbacks: UiCallbacks) {
         uiCallbacks = callbacks
@@ -69,6 +71,7 @@ object OverlayAssistCoordinator {
         beforeFullScreenCapture: (() -> Unit)? = null
     ) {
         val appContext = context.applicationContext
+        cancelCurrentAssistCall()
         val requestToken = synchronized(lock) {
             activeRequestToken += 1
             activeRequestStartedAtMs = SystemClock.elapsedRealtime()
@@ -91,6 +94,7 @@ object OverlayAssistCoordinator {
     }
 
     fun cancelActiveRequest() {
+        cancelCurrentAssistCall()
         synchronized(lock) {
             activeRequestToken += 1
             activeRequestStartedAtMs = 0L
@@ -280,6 +284,13 @@ object OverlayAssistCoordinator {
         }
 
         val apiClient = ScreenAskApiClient(AppPreferences(context))
+        synchronized(lock) {
+            if (activeRequestToken != requestToken) {
+                return
+            }
+            activeAssistCall?.cancel()
+            activeAssistCall = apiClient
+        }
 
         try {
             logPerf(
@@ -371,7 +382,20 @@ object OverlayAssistCoordinator {
                 hasScreenshot = !screenshotDataUrl.isNullOrBlank(),
                 debugCapturePath = debugCapturePath
             )
+        } finally {
+            synchronized(lock) {
+                if (activeAssistCall === apiClient) {
+                    activeAssistCall = null
+                }
+            }
         }
+    }
+
+    private fun cancelCurrentAssistCall() {
+        val call = synchronized(lock) {
+            activeAssistCall.also { activeAssistCall = null }
+        }
+        call?.cancel()
     }
 
     private fun reportModelRequestFailure(

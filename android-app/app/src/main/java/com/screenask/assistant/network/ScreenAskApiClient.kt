@@ -7,6 +7,7 @@ import com.screenask.assistant.data.AppPreferences
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Call
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -21,11 +22,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 
 class ScreenAskApiClient(
     private val preferences: AppPreferences
-) {
+) : AssistCallHandle {
+    private val activeCall = AtomicReference<Call?>(null)
+
+    override fun cancel() {
+        activeCall.getAndSet(null)?.cancel()
+    }
     fun getConfigStatus(): ConfigStatus {
         val baseUrl = preferences.getProviderBaseUrl().trim()
         val apiKey = preferences.getProviderApiKey().trim()
@@ -126,6 +133,7 @@ class ScreenAskApiClient(
 
     fun assistStreaming(request: AssistRequest, callbacks: AssistStreamCallbacks): AssistResult {
         val assistStartedAtMs = SystemClock.elapsedRealtime()
+        val deadlineAtMs = assistStartedAtMs + ASSIST_TOTAL_DEADLINE_MS
         val prepared = prepareAssistCall(request)
         val effectiveRequest = prepared.request
         val messages = ProviderPromptBuilder.buildMessages(effectiveRequest)
@@ -164,7 +172,7 @@ class ScreenAskApiClient(
                 messages = messages,
                 temperature = 0.2,
                 maxTokens = maxTokens,
-                timeoutMs = 45_000,
+                deadlineAtMs = deadlineAtMs,
                 callbacks = forwardingCallbacks,
                 requestOptions = requestOptions
             )
@@ -172,7 +180,11 @@ class ScreenAskApiClient(
             if (firstTokenDelivered) {
                 throw error
             }
+            if (!isStreamCompatibilityError(error)) {
+                throw error
+            }
             Log.w(PERF_TAG, "streaming request failed before first token, falling back to non-stream", error)
+            val remainingMs = remainingTimeMs(deadlineAtMs)
             val fallbackContent = requestCompletion(
                 baseUrl = prepared.baseUrl,
                 apiKey = prepared.apiKey,
@@ -180,8 +192,9 @@ class ScreenAskApiClient(
                 messages = messages,
                 temperature = 0.2,
                 maxTokens = maxTokens,
-                timeoutMs = 45_000,
-                requestOptions = requestOptions
+                timeoutMs = remainingMs,
+                requestOptions = requestOptions,
+                maxAttempts = 1
             )
             callbacks.onFirstToken()
             callbacks.onDelta(fallbackContent)
@@ -211,7 +224,8 @@ class ScreenAskApiClient(
         maxTokens: Int?,
         timeoutMs: Int,
         allowEmptyContent: Boolean = false,
-        requestOptions: ProviderRequestOptions = ProviderRequestOptions()
+        requestOptions: ProviderRequestOptions = ProviderRequestOptions(),
+        maxAttempts: Int = PROVIDER_REQUEST_MAX_ATTEMPTS
     ): String {
         val requestUrl = "${normalizeBaseUrl(baseUrl)}/chat/completions"
         val requestStartedAtMs = SystemClock.elapsedRealtime()
@@ -232,9 +246,9 @@ class ScreenAskApiClient(
                     "provider request started attempt=$attempt model=$model messages=${messages.size} " +
                         "hasImage=${messages.any { message -> message.contentParts?.any { it.type == "image_url" } == true }}"
                 )
-                val response = httpClientFor(timeoutMs)
+                val call = httpClientFor(timeoutMs)
                     .newCall(buildRequest(requestUrl, apiKey, payload, "application/json"))
-                    .execute()
+                val response = executeTracked(call)
                 response.use { activeResponse ->
                     val responseText = activeResponse.body?.string().orEmpty()
                     val responseJson = parseJsonObject(responseText)
@@ -260,7 +274,7 @@ class ScreenAskApiClient(
                     "provider request failed attempt=$attempt in ${SystemClock.elapsedRealtime() - requestStartedAtMs}ms",
                     error
                 )
-                if (attempt < PROVIDER_REQUEST_MAX_ATTEMPTS && shouldRetryRequest(error)) {
+                if (attempt < maxAttempts && shouldRetryRequest(error)) {
                     attempt += 1
                     Thread.sleep(PROVIDER_REQUEST_RETRY_DELAY_MS)
                     continue
@@ -277,7 +291,7 @@ class ScreenAskApiClient(
         messages: List<ProviderMessage>,
         temperature: Double,
         maxTokens: Int?,
-        timeoutMs: Int,
+        deadlineAtMs: Long,
         callbacks: AssistStreamCallbacks,
         requestOptions: ProviderRequestOptions = ProviderRequestOptions()
     ): String {
@@ -296,20 +310,23 @@ class ScreenAskApiClient(
         while (true) {
             var deliveredFirstToken = false
             try {
+                val remainingMs = remainingTimeMs(deadlineAtMs)
                 Log.d(
                     PERF_TAG,
                     "provider streaming request started attempt=$attempt model=$model messages=${messages.size} " +
                         "hasImage=${messages.any { message -> message.contentParts?.any { it.type == "image_url" } == true }}"
                 )
-                val response = httpClientFor(timeoutMs)
+                val call = httpClientFor(remainingMs)
                     .newCall(buildRequest(requestUrl, apiKey, payload, "text/event-stream"))
-                    .execute()
+                val response = executeTracked(call)
                 response.use { activeResponse ->
                     if (!activeResponse.isSuccessful) {
                         val responseText = activeResponse.body?.string().orEmpty()
-                        throw IllegalStateException(
-                            readProviderError(parseJsonObject(responseText), activeResponse.code)
-                        )
+                        val message = readProviderError(parseJsonObject(responseText), activeResponse.code)
+                        if (activeResponse.code in STREAM_FALLBACK_HTTP_CODES) {
+                            throw StreamCompatibilityException(message)
+                        }
+                        throw IllegalStateException(message)
                     }
 
                     val contentBuilder = StringBuilder()
@@ -360,7 +377,7 @@ class ScreenAskApiClient(
 
                     val content = contentBuilder.toString().trim()
                     if (content.isBlank()) {
-                        throw IllegalStateException("模型流式返回为空，请更换模型或稍后重试。")
+                        throw StreamCompatibilityException("模型流式返回为空。")
                     }
 
                     callbacks.onComplete(content)
@@ -372,6 +389,7 @@ class ScreenAskApiClient(
                     return content
                 }
             } catch (error: Exception) {
+                if (error is StreamCompatibilityException) throw error
                 Log.w(
                     PERF_TAG,
                     "provider streaming request failed attempt=$attempt in " +
@@ -380,6 +398,9 @@ class ScreenAskApiClient(
                 )
                 if (!deliveredFirstToken && attempt < PROVIDER_REQUEST_MAX_ATTEMPTS && shouldRetryRequest(error)) {
                     attempt += 1
+                    if (deadlineAtMs - SystemClock.elapsedRealtime() <= PROVIDER_REQUEST_RETRY_DELAY_MS) {
+                        throw IllegalStateException("模型请求已超过 45 秒总时限。", error)
+                    }
                     Thread.sleep(PROVIDER_REQUEST_RETRY_DELAY_MS)
                     continue
                 }
@@ -760,6 +781,34 @@ class ScreenAskApiClient(
             .build()
     }
 
+    private fun executeTracked(call: Call): okhttp3.Response {
+        activeCall.getAndSet(call)?.cancel()
+        return try {
+            call.execute()
+        } finally {
+            activeCall.compareAndSet(call, null)
+        }
+    }
+
+    private fun remainingTimeMs(deadlineAtMs: Long): Int {
+        val remaining = deadlineAtMs - SystemClock.elapsedRealtime()
+        if (remaining <= 0L) {
+            throw IllegalStateException("模型请求已超过 45 秒总时限。")
+        }
+        return remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    private fun isStreamCompatibilityError(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is StreamCompatibilityException) return true
+            current = current.cause
+        }
+        return false
+    }
+
+    private class StreamCompatibilityException(message: String) : IllegalStateException(message)
+
     private data class PreparedAssistCall(
         val baseUrl: String,
         val apiKey: String,
@@ -794,6 +843,8 @@ class ScreenAskApiClient(
         private const val PROVIDER_REQUEST_MAX_ATTEMPTS = 2
         private const val PROVIDER_REQUEST_RETRY_DELAY_MS = 350L
         private const val CALL_TIMEOUT_GRACE_MS = 5_000
+        private const val ASSIST_TOTAL_DEADLINE_MS = 45_000L
+        private val STREAM_FALLBACK_HTTP_CODES = setOf(400, 404, 405, 415)
         private const val MIN_TRUNCATED_LINE_CHARS = 12
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

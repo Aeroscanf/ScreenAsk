@@ -47,6 +47,10 @@ interface AssistStreamCallbacks {
     fun onComplete(content: String) = Unit
 }
 
+interface AssistCallHandle {
+    fun cancel()
+}
+
 data class ProviderRequestOptions(
     val enableThinking: Boolean? = null,
     val thinkingBudget: Int? = null
