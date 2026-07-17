@@ -7,7 +7,6 @@ import com.screenask.assistant.data.AppPreferences
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Call
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -22,16 +21,15 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 
 class ScreenAskApiClient(
     private val preferences: AppPreferences
 ) : AssistCallHandle {
-    private val activeCall = AtomicReference<Call?>(null)
+    private val activeCall = ActiveCallSlot()
 
     override fun cancel() {
-        activeCall.getAndSet(null)?.cancel()
+        activeCall.cancel()
     }
     fun getConfigStatus(): ConfigStatus {
         val baseUrl = preferences.getProviderBaseUrl().trim()
@@ -139,7 +137,7 @@ class ScreenAskApiClient(
         val messages = ProviderPromptBuilder.buildMessages(effectiveRequest)
         val hasImage = !effectiveRequest.screenshotDataUrl.isNullOrBlank()
         val maxTokens = maxTokensForOperation(effectiveRequest.operation, hasImage)
-        val requestOptions = requestOptionsFor(prepared.baseUrl, effectiveRequest.operation)
+        val requestOptions = ProviderRequestPolicy.optionsFor(prepared.baseUrl, effectiveRequest.operation)
         var firstTokenDelivered = false
         val forwardingCallbacks = object : AssistStreamCallbacks {
             override fun onThinkingStarted() = callbacks.onThinkingStarted()
@@ -274,7 +272,7 @@ class ScreenAskApiClient(
                     "provider request failed attempt=$attempt in ${SystemClock.elapsedRealtime() - requestStartedAtMs}ms",
                     error
                 )
-                if (attempt < maxAttempts && shouldRetryRequest(error)) {
+                if (attempt < maxAttempts && NetworkRetryPolicy.canRetry(error, false, attempt)) {
                     attempt += 1
                     Thread.sleep(PROVIDER_REQUEST_RETRY_DELAY_MS)
                     continue
@@ -348,7 +346,7 @@ class ScreenAskApiClient(
                                 break
                             }
 
-                            val delta = extractStreamingDelta(parseJsonObject(data))
+                            val delta = SsePayloadParser.extractDelta(parseJsonObject(data))
                             if (!providerEventSeen && (delta.content.isNotBlank() || delta.reasoning.isNotBlank())) {
                                 providerEventSeen = true
                                 Log.d(PERF_TAG, "provider streaming first event in ${SystemClock.elapsedRealtime() - requestStartedAtMs}ms")
@@ -396,7 +394,7 @@ class ScreenAskApiClient(
                         "${SystemClock.elapsedRealtime() - requestStartedAtMs}ms",
                     error
                 )
-                if (!deliveredFirstToken && attempt < PROVIDER_REQUEST_MAX_ATTEMPTS && shouldRetryRequest(error)) {
+                if (NetworkRetryPolicy.canRetry(error, deliveredFirstToken, attempt)) {
                     attempt += 1
                     if (deadlineAtMs - SystemClock.elapsedRealtime() <= PROVIDER_REQUEST_RETRY_DELAY_MS) {
                         throw IllegalStateException("模型请求已超过 45 秒总时限。", error)
@@ -417,16 +415,7 @@ class ScreenAskApiClient(
     }
 
     internal fun extractStreamingDelta(payload: JSONObject): StreamingDelta {
-        val choices = payload.optJSONArray("choices") ?: return StreamingDelta()
-        val first = choices.optJSONObject(0) ?: return StreamingDelta()
-        val delta = first.optJSONObject("delta")
-        val deltaText = contentValueToText(delta?.opt("content"))
-        val reasoningText = contentValueToText(delta?.opt("reasoning_content"))
-        val message = first.optJSONObject("message")
-        return StreamingDelta(
-            content = deltaText.ifBlank { contentValueToText(message?.opt("content")) },
-            reasoning = reasoningText.ifBlank { contentValueToText(message?.opt("reasoning_content")) }
-        )
+        return SsePayloadParser.extractDelta(payload)
     }
 
     private fun contentValueToText(value: Any?): String {
@@ -506,7 +495,7 @@ class ScreenAskApiClient(
             request.screenshotDataUrl?.takeIf {
                 ModelCapabilityResolver.acceptsImages(model, preferences.getModelInputMode())
             }
-        val compactText = compactOcrText(request.rawText, request.operation)
+        val compactText = OcrTextCompactor.compact(request.rawText, request.operation)
         if (compactText.isBlank() && screenshotDataUrl.isNullOrBlank()) {
             val modelHint = if (!request.screenshotDataUrl.isNullOrBlank()) {
                 "当前模型可能不支持图片输入，请改用支持视觉输入的模型，或换到能识别文字的页面。"
@@ -533,53 +522,6 @@ class ScreenAskApiClient(
         )
     }
 
-    private fun compactOcrText(rawText: String, operation: AssistOperation): String {
-        val maxLength = maxOcrCharsForOperation(operation)
-        val uniqueLines = LinkedHashSet<String>()
-        rawText.lineSequence()
-            .map { line ->
-                line.trim()
-                    .replace(WHITESPACE_REGEX, " ")
-                    .trim()
-            }
-            .filter { it.isNotBlank() }
-            .forEach(uniqueLines::add)
-
-        if (uniqueLines.isEmpty()) {
-            return ""
-        }
-
-        val compacted = StringBuilder()
-        for (line in uniqueLines) {
-            val separatorLength = if (compacted.isEmpty()) 0 else 1
-            if (compacted.length + separatorLength + line.length > maxLength) {
-                val remaining = maxLength - compacted.length - separatorLength
-                if (remaining > MIN_TRUNCATED_LINE_CHARS) {
-                    if (separatorLength > 0) {
-                        compacted.append('\n')
-                    }
-                    compacted.append(line.take(remaining))
-                }
-                break
-            }
-            if (separatorLength > 0) {
-                compacted.append('\n')
-            }
-            compacted.append(line)
-        }
-        return compacted.toString()
-    }
-
-    private fun maxOcrCharsForOperation(operation: AssistOperation): Int {
-        return when (operation) {
-            AssistOperation.TRANSLATE -> 7000
-            AssistOperation.QUIZ_ANALYZE -> 6000
-            AssistOperation.SUMMARIZE -> 5000
-            AssistOperation.SIMPLIFY -> 5000
-            AssistOperation.EXTRACT_KEY_POINTS -> 4200
-            AssistOperation.ASK -> 4200
-        }
-    }
 
     private fun maxTokensForOperation(operation: AssistOperation, hasImage: Boolean): Int {
         val base = when (operation) {
@@ -744,17 +686,6 @@ class ScreenAskApiClient(
         return "$message\n建议检查：$hint"
     }
 
-    private fun shouldRetryRequest(error: Exception): Boolean {
-        return when (error) {
-            is UnknownHostException,
-            is ConnectException,
-            is SocketTimeoutException,
-            is SocketException,
-            is SSLException -> true
-            else -> false
-        }
-    }
-
     private fun describeProviderHint(requestUrl: String): String? {
         val normalized = requestUrl.lowercase(Locale.ROOT)
         return when {
@@ -784,14 +715,7 @@ class ScreenAskApiClient(
             .build()
     }
 
-    private fun executeTracked(call: Call): okhttp3.Response {
-        activeCall.getAndSet(call)?.cancel()
-        return try {
-            call.execute()
-        } finally {
-            activeCall.compareAndSet(call, null)
-        }
-    }
+    private fun executeTracked(call: okhttp3.Call): okhttp3.Response = activeCall.execute(call)
 
     private fun remainingTimeMs(deadlineAtMs: Long): Int {
         val remaining = deadlineAtMs - SystemClock.elapsedRealtime()
@@ -824,22 +748,6 @@ class ScreenAskApiClient(
         val reasoning: String = ""
     )
 
-    private fun requestOptionsFor(baseUrl: String, operation: AssistOperation): ProviderRequestOptions {
-        if (!isAlibabaOfficialEndpoint(baseUrl)) return ProviderRequestOptions()
-        return if (operation == AssistOperation.QUIZ_ANALYZE) {
-            ProviderRequestOptions(enableThinking = true, thinkingBudget = 1024)
-        } else {
-            ProviderRequestOptions(enableThinking = false)
-        }
-    }
-
-    private fun isAlibabaOfficialEndpoint(baseUrl: String): Boolean {
-        val normalized = baseUrl.lowercase(Locale.ROOT)
-        return normalized.contains("dashscope.aliyuncs.com") ||
-            normalized.contains("maas.aliyuncs.com") ||
-            normalized.contains("dashscope-intl.aliyuncs.com") ||
-            normalized.contains("dashscope-us.aliyuncs.com")
-    }
 
     companion object {
         private const val PERF_TAG = "ScreenAskPerf"
@@ -848,8 +756,6 @@ class ScreenAskApiClient(
         private const val CALL_TIMEOUT_GRACE_MS = 5_000
         private const val ASSIST_TOTAL_DEADLINE_MS = 45_000L
         private val STREAM_FALLBACK_HTTP_CODES = setOf(400, 404, 405, 415)
-        private const val MIN_TRUNCATED_LINE_CHARS = 12
-        private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val sharedHttpClient = OkHttpClient.Builder()
             .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))

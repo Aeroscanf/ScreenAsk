@@ -172,6 +172,13 @@ class MainActivity : AppCompatActivity() {
             pendingPrompt = "请分析屏幕上的题目，并给出详细解答。"
             captureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
         }
+        val isDebuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (!isDebuggable) {
+            sectionTitle2.visibility = View.GONE
+            btnCapture.visibility = View.GONE
+            btnSummarize.visibility = View.GONE
+            btnQuiz.visibility = View.GONE
+        }
 
         val sectionTitle3 = createSectionTitle("模型设置")
         val btnAiSettings = createButton("配置模型直连", false) {
