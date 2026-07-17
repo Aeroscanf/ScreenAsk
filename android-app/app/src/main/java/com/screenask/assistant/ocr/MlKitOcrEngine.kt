@@ -1,6 +1,7 @@
 package com.screenask.assistant.ocr
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Log
 import com.google.mlkit.vision.common.InputImage
@@ -99,14 +100,18 @@ class MlKitOcrEngine : OcrEngine {
             return
         }
 
-        val tiles = buildTileBitmaps(bitmap)
-        if (tiles.isEmpty()) {
+        val tileSpecs = buildTileSpecs(bitmap)
+        if (tileSpecs.isEmpty()) {
             callback(currentBest)
             return
         }
 
-        Log.d(PERF_TAG, "ocr tiled pass started tiles=${tiles.size}")
-        recognizeTiles(tiles, 0, mutableListOf()) { tiledResult ->
+        Log.d(
+            PERF_TAG,
+            "ocr tiled pass started tiles=${tileSpecs.size} source=${bitmap.width}x${bitmap.height} " +
+                "sourceBytes~${bitmap.byteCount}"
+        )
+        recognizeTiles(bitmap, tileSpecs, 0, mutableListOf()) { tiledResult ->
             val tiledScore = scoreResult(tiledResult)
             val bestOutcome =
                 if (tiledScore > currentScore) {
@@ -119,12 +124,13 @@ class MlKitOcrEngine : OcrEngine {
     }
 
     private fun recognizeTiles(
-        tiles: List<Bitmap>,
+        sourceBitmap: Bitmap,
+        tileSpecs: List<Rect>,
         index: Int,
         recognizedTexts: MutableList<String>,
         callback: (Result<OcrResult>) -> Unit
     ) {
-        if (index >= tiles.size) {
+        if (index >= tileSpecs.size) {
             val mergedText = mergeRecognizedTexts(recognizedTexts)
             callback(
                 Result.success(
@@ -138,16 +144,37 @@ class MlKitOcrEngine : OcrEngine {
             return
         }
 
-        val tile = tiles[index]
+        val startedAtMs = SystemClock.elapsedRealtime()
+        val rect = tileSpecs[index]
+        val cropped = Bitmap.createBitmap(
+            sourceBitmap,
+            rect.left,
+            rect.top,
+            rect.width(),
+            rect.height()
+        )
+        val tile = buildTileBitmap(cropped)
+        if (tile !== cropped) cropped.recycle()
+        Log.d(
+            PERF_TAG,
+            "ocr tile ${index + 1}/${tileSpecs.size} input=${rect.width()}x${rect.height()} " +
+                "prepared=${tile.width}x${tile.height} peakBytes~${sourceBitmap.byteCount + tile.byteCount}"
+        )
         recognizeCandidate(tile, "tile_${index + 1}") { tileResult ->
-            tile.recycle()
+            if (!tile.isRecycled) tile.recycle()
+            Log.d(
+                PERF_TAG,
+                "ocr tile ${index + 1}/${tileSpecs.size} finished in " +
+                    "${SystemClock.elapsedRealtime() - startedAtMs}ms"
+            )
             tileResult.getOrNull()
                 ?.rawText
                 ?.takeIf { it.isNotBlank() }
                 ?.let(recognizedTexts::add)
 
             recognizeTiles(
-                tiles = tiles,
+                sourceBitmap = sourceBitmap,
+                tileSpecs = tileSpecs,
                 index = index + 1,
                 recognizedTexts = recognizedTexts,
                 callback = callback
@@ -391,8 +418,8 @@ class MlKitOcrEngine : OcrEngine {
         }
     }
 
-    private fun buildTileBitmaps(bitmap: Bitmap): List<Bitmap> {
-        val tiles = ArrayList<Bitmap>()
+    private fun buildTileSpecs(bitmap: Bitmap): List<Rect> {
+        val tiles = ArrayList<Rect>()
         if (bitmap.height >= bitmap.width) {
             val bandHeight = (bitmap.height * TILE_BAND_RATIO).roundToInt()
                 .coerceAtLeast(1)
@@ -403,8 +430,7 @@ class MlKitOcrEngine : OcrEngine {
                 (bitmap.height - bandHeight).coerceAtLeast(0)
             )
             positions.forEach { top ->
-                val tile = Bitmap.createBitmap(bitmap, 0, top, bitmap.width, bandHeight)
-                tiles += buildTileBitmap(tile)
+                tiles += Rect(0, top, bitmap.width, top + bandHeight)
             }
         } else {
             val bandWidth = (bitmap.width * TILE_BAND_RATIO).roundToInt()
@@ -416,8 +442,7 @@ class MlKitOcrEngine : OcrEngine {
                 (bitmap.width - bandWidth).coerceAtLeast(0)
             )
             positions.forEach { left ->
-                val tile = Bitmap.createBitmap(bitmap, left, 0, bandWidth, bitmap.height)
-                tiles += buildTileBitmap(tile)
+                tiles += Rect(left, 0, left + bandWidth, bitmap.height)
             }
         }
         return tiles
