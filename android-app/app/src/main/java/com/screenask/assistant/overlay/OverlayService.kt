@@ -59,6 +59,7 @@ class OverlayService : Service() {
     private var resultContainer: View? = null
     private var resultContentText: TextView? = null
     private var copyResultButton: Button? = null
+    private var panelRenderer: OverlayPanelRenderer? = null
     private var composerOperation: AssistOperation = AssistOperation.ASK
     private var autoExpandWhenResultReady = false
     private var panelManuallyMoved = false
@@ -67,9 +68,9 @@ class OverlayService : Service() {
     private var panelFocusable = false
 
     private val overlayCallbacks = object : OverlayAssistCoordinator.UiCallbacks {
-        override fun onStatus(message: String) {
+        override fun onState(state: AssistUiState) {
             mainHandler.post {
-                setPanelStatus(message, ScreenAskUi.Tone.Working)
+                panelRenderer?.render(state)
             }
         }
         override fun onOcrStarted() { mainHandler.post { expandPanelForProcessing() } }
@@ -229,6 +230,16 @@ class OverlayService : Service() {
 
         val bubble = createBubbleView()
         val panel = createPanelView().apply { visibility = View.GONE }
+        panelRenderer = OverlayPanelRenderer(
+            header = requireNotNull(panelHeaderText),
+            subtitle = requireNotNull(panelSubtitleText),
+            resultContainer = requireNotNull(resultContainer),
+            resultContent = requireNotNull(resultContentText),
+            copyButton = requireNotNull(copyResultButton),
+            headerLabel = getString(R.string.overlay_header),
+            idleLabel = getString(R.string.overlay_subtitle),
+            successLabel = getString(R.string.overlay_result_ready)
+        )
         bubbleView = bubble
         panelView = panel
         panelManuallyMoved = false
@@ -583,10 +594,7 @@ class OverlayService : Service() {
     }
 
     private fun setPanelStatus(message: String, tone: ScreenAskUi.Tone) {
-        panelSubtitleText?.let { statusText ->
-            statusText.text = message
-            ScreenAskUi.applyTone(statusText, tone)
-        }
+        panelRenderer?.setStatus(message, tone)
     }
 
     private fun runOverlayOperation(operation: AssistOperation, customPrompt: String = "") {
@@ -647,11 +655,7 @@ class OverlayService : Service() {
         composerContainer?.visibility = View.GONE
         hideKeyboard()
         setPanelFocusable(false)
-        panelHeaderText?.text = getString(R.string.overlay_header)
-        setPanelStatus(title, ScreenAskUi.Tone.Working)
-        resultContentText?.text = displayContent
-        copyResultButton?.isEnabled = displayContent.isNotBlank()
-        resultContainer?.visibility = View.VISIBLE
+        panelRenderer?.render(AssistUiState.Streaming(title, displayContent))
         if (autoExpandWhenResultReady) {
             setPanelWindowState(visible = true, touchable = true, focusable = false)
             repositionPanelForVisibility()
@@ -667,14 +671,10 @@ class OverlayService : Service() {
         composerContainer?.visibility = View.GONE
         hideKeyboard()
         setPanelFocusable(false)
-        panelHeaderText?.text = getString(R.string.overlay_header)
-        setPanelStatus(
-            if (failed) "本次操作失败" else getString(R.string.overlay_result_ready),
-            if (failed) ScreenAskUi.Tone.Danger else ScreenAskUi.Tone.Success
+        panelRenderer?.render(
+            if (failed) AssistUiState.Error("本次操作失败", displayContent)
+            else AssistUiState.Success(displayContent)
         )
-        resultContentText?.text = displayContent
-        copyResultButton?.isEnabled = displayContent.isNotBlank()
-        resultContainer?.visibility = View.VISIBLE
         if (autoExpandWhenResultReady) {
             setPanelWindowState(visible = true, touchable = true, focusable = false)
             repositionPanelForVisibility()
@@ -686,7 +686,7 @@ class OverlayService : Service() {
     }
 
     private fun hideResult(resetSubtitle: Boolean = true) {
-        resultContainer?.visibility = View.GONE
+        panelRenderer?.hideResult()
         if (resetSubtitle) {
             setPanelStatus(getString(R.string.overlay_subtitle), ScreenAskUi.Tone.Neutral)
         }
@@ -830,6 +830,7 @@ class OverlayService : Service() {
         resultContainer = null
         resultContentText = null
         copyResultButton = null
+        panelRenderer = null
         panelManuallyMoved = false
         bubbleTouchable = true
         panelTouchable = false

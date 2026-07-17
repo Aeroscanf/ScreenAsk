@@ -24,7 +24,7 @@ import java.util.concurrent.Executors
 
 object OverlayAssistCoordinator {
     interface UiCallbacks {
-        fun onStatus(message: String)
+        fun onState(state: AssistUiState)
         fun onOcrStarted()
         fun onFinished()
     }
@@ -39,7 +39,7 @@ object OverlayAssistCoordinator {
     private var uiCallbacks: UiCallbacks? = null
 
     @Volatile
-    private var latestStatus: String = READY_STATUS
+    private var latestState: AssistUiState = AssistUiState.Idle
 
     private var activeRequestToken = 0
     private var activeRequestStartedAtMs = 0L
@@ -52,7 +52,7 @@ object OverlayAssistCoordinator {
             if (uiCallbacks !== callbacks) {
                 return@post
             }
-            callbacks.onStatus(latestStatus)
+            callbacks.onState(latestState)
             if (consumeFinishPending()) {
                 callbacks.onFinished()
             }
@@ -80,7 +80,7 @@ object OverlayAssistCoordinator {
             activeRequestToken
         }
 
-        updateStatus("正在截取当前屏幕...")
+        updateState(AssistUiState.Capturing())
         logPerf(requestToken, "capture flow started operation=$operation")
         ScreenCaptureGateway.capture(
             context = appContext,
@@ -107,7 +107,7 @@ object OverlayAssistCoordinator {
         synchronized(lock) {
             finishPending = false
         }
-        latestStatus = READY_STATUS
+        latestState = AssistUiState.Idle
     }
 
     private fun handleCapturedBitmap(
@@ -142,7 +142,7 @@ object OverlayAssistCoordinator {
         }
 
         notifyOcrStarted()
-        updateStatus("正在识别屏幕文字...")
+        updateState(AssistUiState.Recognizing())
         val ocrStartedAtMs = SystemClock.elapsedRealtime()
         logPerf(requestToken, "ocr started")
         val debugCapturePath: String? = null
@@ -180,7 +180,7 @@ object OverlayAssistCoordinator {
                     "ocr accepted source=${recognized.source} rawTextLength=${recognized.rawText.length}"
                 )
                 LastOcrStore.result = recognized
-                updateStatus("正在请求模型回答...")
+                updateState(AssistUiState.Streaming("正在请求模型回答..."))
                 submitAssistInternal(
                     context = context,
                     requestToken = requestToken,
@@ -202,7 +202,7 @@ object OverlayAssistCoordinator {
         userPrompt: String,
         bitmap: Bitmap
     ) {
-        updateStatus("正在发送高清截图给模型...")
+        updateState(AssistUiState.Capturing("正在发送高清截图给模型..."))
         val encodeStartedAtMs = SystemClock.elapsedRealtime()
         imageExecutor.execute {
             val screenshotDataUrl = runCatching {
@@ -231,7 +231,7 @@ object OverlayAssistCoordinator {
                 return@execute
             }
 
-            updateStatus("正在请求模型回答...")
+            updateState(AssistUiState.Streaming("正在请求模型回答..."))
             submitAssistInternal(
                 context = context,
                 requestToken = requestToken,
@@ -255,7 +255,7 @@ object OverlayAssistCoordinator {
         screenshotDataUrl: String?,
         debugCapturePath: String?
     ) {
-        updateStatus("Requesting model response...")
+        updateState(AssistUiState.Streaming("正在请求模型回答..."))
         executor.execute {
             submitAssistInternal(
                 context = context,
@@ -314,7 +314,7 @@ object OverlayAssistCoordinator {
                 object : AssistStreamCallbacks {
                     override fun onThinkingStarted() {
                         if (!isRequestCurrent(requestToken)) return
-                        updateStatus("模型正在思考...")
+                        updateState(AssistUiState.Thinking())
                         logPerf(requestToken, "first provider reasoning event")
                     }
 
@@ -323,7 +323,7 @@ object OverlayAssistCoordinator {
                             return
                         }
                         firstTokenSeen = true
-                        updateStatus("正在接收模型回答...")
+                        updateState(AssistUiState.Streaming("正在接收模型回答..."))
                         logPerf(requestToken, "first delta")
                     }
 
@@ -468,10 +468,10 @@ object OverlayAssistCoordinator {
         }
     }
 
-    private fun updateStatus(message: String) {
-        latestStatus = message
+    private fun updateState(state: AssistUiState) {
+        latestState = state
         mainHandler.post {
-            uiCallbacks?.onStatus(message)
+            uiCallbacks?.onState(state)
         }
     }
 
@@ -539,7 +539,6 @@ object OverlayAssistCoordinator {
     }
 
     private const val PERF_TAG = "ScreenAskPerf"
-    private const val READY_STATUS = "待命，点击 Ask 或翻译开始。"
     private const val MAX_FAILURE_OCR_PREVIEW_LENGTH = 4000
     private const val STREAM_UI_UPDATE_INTERVAL_MS = 90L
 }
