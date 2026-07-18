@@ -105,7 +105,7 @@ class OverlayService : Service() {
                 START_NOT_STICKY
             }
 
-            ACTION_START, ACTION_REVEAL_OVERLAY, ACTION_RUN_OPERATION, ACTION_SHOW_RESULT, ACTION_SHOW_ERROR, null -> {
+            ACTION_START, ACTION_REVEAL_OVERLAY, ACTION_RUN_OPERATION, ACTION_RUN_TEXT_OPERATION, ACTION_SHOW_RESULT, ACTION_SHOW_ERROR, null -> {
                 if (!Settings.canDrawOverlays(this)) {
                     showToast(getString(R.string.action_open_overlay_settings))
                     stopSelf()
@@ -124,6 +124,17 @@ class OverlayService : Service() {
                             parseRequestedOperation(intent)?.let { operation ->
                                 val prompt = intent.getStringExtra(EXTRA_USER_PROMPT).orEmpty()
                                 runOverlayOperation(operation, prompt)
+                            }
+                        }
+
+                        ACTION_RUN_TEXT_OPERATION -> {
+                            revealOverlayUi()
+                            parseRequestedOperation(intent)?.let { operation ->
+                                runSelectedTextOperation(
+                                    operation = operation,
+                                    prompt = intent.getStringExtra(EXTRA_USER_PROMPT).orEmpty(),
+                                    selectedText = intent.getStringExtra(EXTRA_SELECTED_TEXT).orEmpty()
+                                )
                             }
                         }
 
@@ -448,25 +459,45 @@ class OverlayService : Service() {
     private fun addActionButtons(container: LinearLayout) {
         val dp = resources.displayMetrics.density
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val ask = createPanelButton("Ask", true) { openComposer(AssistOperation.ASK) }
-        ask.setOnLongClickListener {
-            runOverlayOperation(AssistOperation.ASK, captureScope = CaptureScope.REGION)
-            true
-        }
-        ask.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = (4 * dp).toInt() }
-        val translate = createPanelButton("翻译", false) { runOverlayOperation(AssistOperation.TRANSLATE) }
-        translate.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = (4 * dp).toInt()
-            marginEnd = (4 * dp).toInt()
+        val quickActions = preferences.getQuickActionOrder().take(2)
+        quickActions.forEachIndexed { index, operation ->
+            val button = createPanelButton(
+                quickActionLabel(operation),
+                index == 0
+            ) {
+                if (operation == AssistOperation.ASK) {
+                    openComposer(operation)
+                } else {
+                    runOverlayOperation(operation)
+                }
+            }
+            if (operation == AssistOperation.ASK) {
+                button.setOnLongClickListener {
+                    runOverlayOperation(AssistOperation.ASK, captureScope = CaptureScope.REGION)
+                    true
+                }
+            }
+            button.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (index > 0) marginStart = (4 * dp).toInt()
+                marginEnd = (4 * dp).toInt()
+            }
+            row.addView(button)
         }
         lateinit var more: Button
         more = createPanelButton("更多", false) { showMoreActions(more) }
         more.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.72f).apply { marginStart = (4 * dp).toInt() }
-        row.addView(ask)
-        row.addView(translate)
         row.addView(more)
         actionButtonsContainer = row
         container.addView(row)
+    }
+
+    private fun quickActionLabel(operation: AssistOperation): String = when (operation) {
+        AssistOperation.ASK -> "Ask"
+        AssistOperation.TRANSLATE -> "翻译"
+        AssistOperation.SUMMARIZE -> "总结"
+        AssistOperation.SIMPLIFY -> "简化"
+        AssistOperation.EXTRACT_KEY_POINTS -> "关键点"
+        AssistOperation.QUIZ_ANALYZE -> "题目"
     }
 
     private fun showMoreActions(anchor: View) {
@@ -493,6 +524,11 @@ class OverlayService : Service() {
             }
             menu.add("框选翻译").setOnMenuItemClickListener {
                 runOverlayOperation(AssistOperation.TRANSLATE, captureScope = CaptureScope.REGION)
+                true
+            }
+            menu.add("清除当前会话").setOnMenuItemClickListener {
+                OverlayAssistCoordinator.clearSession()
+                showToast("已清除当前屏幕上下文")
                 true
             }
             show()
@@ -719,7 +755,7 @@ class OverlayService : Service() {
         lastOperation = operation
         lastPrompt = resolvedPrompt
         try {
-            val status = apiClient.getConfigStatus()
+            val status = apiClient.getConfigStatusForOperation(operation)
             if (!status.configured) {
                 showResult("出错了", "未找到模型配置", "请先前往设置页保存可用的模型配置。")
                 setPanelStatus("请先完成模型配置", ScreenAskUi.Tone.Warning)
@@ -761,6 +797,31 @@ class OverlayService : Service() {
             showResult("出错了", "准备失败", error.message.orEmpty())
             setPanelStatus("本次操作失败", ScreenAskUi.Tone.Danger)
         }
+    }
+
+    private fun runSelectedTextOperation(
+        operation: AssistOperation,
+        prompt: String,
+        selectedText: String
+    ) {
+        val text = selectedText.trim()
+        if (text.isBlank()) {
+            showResult("出错了", "没有可分析的文本", "请重新选择一段文字后再试。")
+            return
+        }
+        OverlayAssistCoordinator.resetUiState()
+        autoExpandWhenResultReady = true
+        hideResult(false)
+        lastOperation = operation
+        lastPrompt = prompt.ifBlank { defaultPromptFor(operation) }
+        val status = apiClient.getConfigStatusForOperation(operation)
+        if (!status.configured) {
+            showResult("出错了", "未找到模型配置", "请先前往设置页保存或绑定可用的模型配置。")
+            setPanelStatus("请先完成模型配置", ScreenAskUi.Tone.Warning)
+            return
+        }
+        setPanelStatus("正在分析选中文本...", ScreenAskUi.Tone.Working)
+        OverlayAssistCoordinator.startTextFlow(applicationContext, operation, prompt, text)
     }
 
     private fun runFollowUpOperation(prompt: String) {
@@ -930,7 +991,7 @@ class OverlayService : Service() {
 
     private fun defaultPromptFor(operation: AssistOperation): String = when (operation) {
         AssistOperation.ASK -> "请根据当前屏幕内容回答用户问题。"
-        AssistOperation.TRANSLATE -> "请将当前屏幕内容翻译成中文。"
+        AssistOperation.TRANSLATE -> "请将当前屏幕内容翻译成${preferences.getTranslationTargetLanguage()}。"
         AssistOperation.QUIZ_ANALYZE -> "请解析屏幕中的题目并给出答案。"
         AssistOperation.SUMMARIZE -> "请总结当前屏幕中的关键信息。"
         AssistOperation.SIMPLIFY -> "请用更简单的语言解释当前屏幕内容。"
@@ -1091,10 +1152,12 @@ class OverlayService : Service() {
         const val ACTION_STOP = "com.screenask.assistant.overlay.STOP"
         const val ACTION_REVEAL_OVERLAY = "com.screenask.assistant.overlay.REVEAL_OVERLAY"
         const val ACTION_RUN_OPERATION = "com.screenask.assistant.overlay.RUN_OPERATION"
+        const val ACTION_RUN_TEXT_OPERATION = "com.screenask.assistant.overlay.RUN_TEXT_OPERATION"
         const val ACTION_SHOW_RESULT = "com.screenask.assistant.overlay.SHOW_RESULT"
         const val ACTION_SHOW_ERROR = "com.screenask.assistant.overlay.SHOW_ERROR"
         private const val EXTRA_OPERATION_NAME = "extra_operation_name"
         private const val EXTRA_USER_PROMPT = "extra_user_prompt"
+        private const val EXTRA_SELECTED_TEXT = "extra_selected_text"
         private const val EXTRA_RESULT_TITLE = "extra_result_title"
         private const val EXTRA_RESULT_SUMMARY = "extra_result_summary"
         private const val EXTRA_RESULT_CONTENT = "extra_result_content"
@@ -1124,6 +1187,33 @@ class OverlayService : Service() {
                 }
             )
         }
+
+        fun runTextOperation(
+            context: Context,
+            operation: AssistOperation,
+            selectedText: String,
+            userPrompt: String = ""
+        ) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, OverlayService::class.java).apply {
+                    action = ACTION_RUN_TEXT_OPERATION
+                    putExtra(EXTRA_OPERATION_NAME, operation.name)
+                    putExtra(EXTRA_SELECTED_TEXT, selectedText)
+                    putExtra(EXTRA_USER_PROMPT, userPrompt)
+                }
+            )
+        }
+
+        fun showSource(context: Context, sourceLabel: String) {
+            activeInstance?.let { service ->
+                service.mainHandler.post {
+                    service.setPanelStatus(sourceLabel, ScreenAskUi.Tone.Neutral)
+                }
+            }
+        }
+
+        fun isRunning(): Boolean = activeInstance != null
 
         fun showResult(
             context: Context,

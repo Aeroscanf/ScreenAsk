@@ -22,6 +22,7 @@ import com.screenask.assistant.ocr.LowQualityImageException
 import com.screenask.assistant.ocr.MlKitOcrEngine
 import com.screenask.assistant.ocr.OcrCancelledException
 import com.screenask.assistant.ocr.OcrResult
+import com.screenask.assistant.settings.ModelInputMode
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -90,9 +91,15 @@ object OverlayAssistCoordinator {
         logPerf(job, "capture flow started operation=$operation")
 
         val preferences = AppPreferences(appContext)
+        val targetPackageName = ScreenAskAccessibilityService.active()
+            ?.findBestTargetPackageName(appContext.packageName)
+        if (preferences.isPackageBlocked(targetPackageName)) {
+            reportError(context, job, "已阻止从敏感应用读取或发送屏幕内容：$targetPackageName")
+            return
+        }
         if (
             captureScope == CaptureScope.FULL_SCREEN &&
-            preferences.getModelInputMode() == com.screenask.assistant.settings.ModelInputMode.SMART_FAST
+            preferences.getModelInputModeForOperation(operation) == ModelInputMode.SMART_FAST
         ) {
             val fastStartedAtMs = SystemClock.elapsedRealtime()
             val textResult = ScreenAskAccessibilityService.active()
@@ -146,6 +153,34 @@ object OverlayAssistCoordinator {
                 handleCapturedBitmap(appContext, job, operation, userPrompt, captureResult)
             }
         }
+    }
+
+    fun startTextFlow(
+        context: Context,
+        operation: AssistOperation,
+        userPrompt: String,
+        selectedText: String
+    ) {
+        val appContext = context.applicationContext
+        val text = selectedText.trim()
+        val job = beginJob()
+        if (text.isBlank()) {
+            reportError(appContext, job, "没有收到可分析的文本。")
+            return
+        }
+        updateState(AssistUiState.Streaming("正在分析选中的文本..."))
+        logPerf(job, "selected text flow started operation=$operation textLength=${text.length}")
+        submitContext(
+            context = appContext,
+            job = job,
+            operation = operation,
+            userPrompt = userPrompt,
+            screenContext = ScreenContext(
+                rawText = text,
+                scene = "selected_text",
+                source = ScreenContext.Source.ACCESSIBILITY_TEXT
+            )
+        )
     }
 
     fun startFollowUpFlow(context: Context, userPrompt: String) {
@@ -232,8 +267,8 @@ object OverlayAssistCoordinator {
         logPerf(job, "capture delivered size=${bitmap.width}x${bitmap.height}")
         val preferences = AppPreferences(context)
         val modelAcceptsScreenshot = ModelCapabilityResolver.acceptsImages(
-            preferences.getProviderModel(),
-            preferences.getModelInputMode()
+            preferences.getProviderModelForOperation(operation),
+            preferences.getModelInputModeForOperation(operation)
         )
         if (modelAcceptsScreenshot) {
             submitVisualAssist(context, job, operation, userPrompt, bitmap)
@@ -326,6 +361,16 @@ object OverlayAssistCoordinator {
     ) {
         if (!isCurrent(job)) return
         val activeSession = session ?: AssistSessionStore.begin(screenContext)
+        OverlayService.showSource(
+            context,
+            when (screenContext.source) {
+                ScreenContext.Source.ACCESSIBILITY_TEXT -> screenContext.packageName
+                    ?.let { packageName -> "来源：页面文字（$packageName）" }
+                    ?: "来源：页面文字"
+                ScreenContext.Source.OCR -> "来源：屏幕文字识别"
+                ScreenContext.Source.VISION -> "来源：高清屏幕截图"
+            }
+        )
         updateState(AssistUiState.Streaming("正在请求模型回答..."))
         job.workerFuture = workerExecutor.submit {
             submitAssistInternal(context, job, operation, userPrompt, activeSession)
@@ -340,7 +385,8 @@ object OverlayAssistCoordinator {
         session: AssistSession
     ) {
         if (!isCurrent(job)) return
-        val apiClient = ScreenAskApiClient(AppPreferences(context))
+        val preferences = AppPreferences(context)
+        val apiClient = ScreenAskApiClient(preferences)
         synchronized(lock) {
             if (!isCurrent(job)) return
             job.call = apiClient
@@ -354,7 +400,8 @@ object OverlayAssistCoordinator {
                 scene = screenContext.scene,
                 userPrompt = userPrompt,
                 screenshotDataUrl = screenContext.screenshotDataUrl,
-                conversation = session.turns.toList()
+                conversation = session.turns.toList(),
+                translationTarget = preferences.getTranslationTargetLanguage()
             )
             logPerf(
                 job,

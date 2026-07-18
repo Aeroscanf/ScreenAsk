@@ -31,18 +31,30 @@ class ScreenAskApiClient(
     override fun cancel() {
         activeCall.cancel()
     }
+
     fun getConfigStatus(): ConfigStatus {
-        val baseUrl = preferences.getProviderBaseUrl().trim()
-        val apiKey = preferences.getProviderApiKey().trim()
-        val model = preferences.getProviderModel().trim()
+        return configStatusFor(preferences.getActiveProviderConnection())
+    }
+
+    fun getConfigStatusForOperation(operation: AssistOperation): ConfigStatus {
+        return configStatusFor(preferences.getProviderConfigForOperation(operation))
+    }
+
+    private fun configStatusFor(connection: com.screenask.assistant.data.ProviderConnectionConfig?): ConfigStatus {
+        val profile = connection?.profile
+        val baseUrl = profile?.baseUrl.orEmpty().trim()
+        val apiKey = connection?.apiKey.orEmpty().trim()
+        val model = profile?.model.orEmpty().trim()
 
         return ConfigStatus(
             configured = baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank(),
             baseUrl = baseUrl.ifBlank { null },
             model = model.ifBlank { null },
-            inputMode = preferences.getModelInputMode(),
+            inputMode = profile?.inputMode ?: preferences.getModelInputMode(),
             maskedApiKey = apiKey.takeIf { it.isNotBlank() }?.let(::maskApiKey),
-            lastValidatedAt = preferences.getProviderLastValidatedAt()
+            lastValidatedAt = profile?.lastValidatedAt,
+            profileId = profile?.id,
+            profileLabel = profile?.label
         )
     }
 
@@ -68,6 +80,24 @@ class ScreenAskApiClient(
     }
 
     fun saveConfig(baseUrl: String, apiKey: String, model: String): ConfigStatus {
+        return saveProfileConfig(
+            profileId = preferences.getActiveProfileId(),
+            label = preferences.getActiveProfile()?.label.orEmpty(),
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            model = model,
+            inputMode = preferences.getModelInputMode()
+        )
+    }
+
+    fun saveProfileConfig(
+        profileId: String?,
+        label: String,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        inputMode: com.screenask.assistant.settings.ModelInputMode
+    ): ConfigStatus {
         val normalizedBaseUrl = normalizeBaseUrl(baseUrl)
         val normalizedApiKey = apiKey.trim()
         val normalizedModel = model.trim()
@@ -83,10 +113,13 @@ class ScreenAskApiClient(
             null
         }
 
-        preferences.saveProviderConfig(
+        preferences.saveProfile(
+            profileId = profileId,
+            label = label,
             baseUrl = normalizedBaseUrl,
             apiKey = normalizedApiKey,
             model = normalizedModel,
+            inputMode = inputMode,
             validatedAt = preservedValidationAt
         )
 
@@ -494,10 +527,12 @@ class ScreenAskApiClient(
     }
 
     private fun prepareAssistCall(request: AssistRequest): PreparedAssistCall {
-        val status = getConfigStatus()
-        val baseUrl = status.baseUrl ?: throw IllegalStateException("请先在设置中保存模型服务地址。")
-        val model = status.model ?: throw IllegalStateException("请先在设置中保存模型名称。")
-        val apiKey = preferences.getProviderApiKey().trim()
+        val connection = preferences.getProviderConfigForOperation(request.operation)
+            ?: throw IllegalStateException("请先在设置中保存模型配置。")
+        val profile = connection.profile
+        val baseUrl = profile.baseUrl.trim().ifBlank { throw IllegalStateException("请先在设置中保存模型服务地址。") }
+        val model = profile.model.trim().ifBlank { throw IllegalStateException("请先在设置中保存模型名称。") }
+        val apiKey = connection.apiKey.trim()
 
         if (apiKey.isBlank()) {
             throw IllegalStateException("请先在设置中保存 API Key。")
@@ -505,7 +540,7 @@ class ScreenAskApiClient(
 
         val screenshotDataUrl =
             request.screenshotDataUrl?.takeIf {
-                ModelCapabilityResolver.acceptsImages(model, preferences.getModelInputMode())
+                ModelCapabilityResolver.acceptsImages(model, profile.inputMode)
             }
         val compactText = OcrTextCompactor.compact(request.rawText, request.operation)
         if (compactText.isBlank() && screenshotDataUrl.isNullOrBlank()) {
@@ -530,6 +565,7 @@ class ScreenAskApiClient(
             baseUrl = baseUrl,
             apiKey = apiKey,
             model = model,
+            profileLabel = profile.label,
             request = effectiveRequest
         )
     }
@@ -752,6 +788,7 @@ class ScreenAskApiClient(
         val baseUrl: String,
         val apiKey: String,
         val model: String,
+        val profileLabel: String,
         val request: AssistRequest
     )
 

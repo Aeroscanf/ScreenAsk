@@ -15,15 +15,7 @@
 2. API Key
 3. 模型名称
 
-如果你准备直接用 Google Gemini，推荐先填这组默认值：
-
-```text
-模型服务地址 = https://generativelanguage.googleapis.com/v1beta/openai
-API Key = 你的 Google AI Studio API Key
-模型名称 = gemini-2.5-flash
-```
-
-也支持兼容 OpenAI Chat Completions 的其他服务，只要它们提供：
+设置页提供千问、OpenAI、Gemini 和自定义 OpenAI-compatible 的 **base URL 预设**；模型名称始终由你手动填写，不会替你预设或覆盖。也支持兼容 OpenAI Chat Completions 的其他服务，只要它们提供：
 
 - `/chat/completions`
 - Bearer Token 鉴权
@@ -32,7 +24,7 @@ API Key = 你的 Google AI Studio API Key
 
 1. 打开“屏问”
 2. 进入“模型设置”
-3. 填写：
+3. 选择或新建一个模型配置档案，填写：
    - 模型服务地址
    - API Key
    - 模型名称
@@ -40,14 +32,14 @@ API Key = 你的 Google AI Studio API Key
 5. 测试通过后点击“保存配置”
 6. 返回首页或悬浮窗继续使用
 
-## Gemini 默认值
+## 多配置与隐私
 
-当前 App 设置页已经内置：
-
-- 默认模型服务地址：`https://generativelanguage.googleapis.com/v1beta/openai`
-- 默认模型名称：`gemini-2.5-flash`
-
-首次使用时通常只需要补一个 API Key。
+- 每个模型配置档案独立保存服务地址、API Key、模型名称和输入方式。
+- Ask、翻译、总结、题目解析等操作可单独绑定某个档案；未绑定时跟随当前档案。
+- API Key 已保存时编辑当前档案可留空复用；不会显示明文。
+- 翻译默认输出中文，可在设置页改成任意目标语言。
+- 可填写敏感应用包名名单，命中的页面不会被截图、OCR 或发送给模型。
+- 选中文字或从系统分享文本到“屏问”时，App 会直接分析文本，不再截图或 OCR。
 
 ## 推荐验证顺序
 

@@ -159,18 +159,13 @@ class MainActivity : AppCompatActivity() {
 
         val sectionTitle2 = createSectionTitle("快速功能")
         val btnCapture = createButton("截取当前屏幕", false) {
-            pendingOperation = null
-            captureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
+            launchDebugCapture(null, "")
         }
         val btnSummarize = createButton("总结当前屏幕", true) {
-            pendingOperation = AssistOperation.SUMMARIZE
-            pendingPrompt = "请总结当前屏幕里的重点信息。"
-            captureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
+            launchDebugCapture(AssistOperation.SUMMARIZE, "请总结当前屏幕里的重点信息。")
         }
         val btnQuiz = createButton("解答屏幕题目", true) {
-            pendingOperation = AssistOperation.QUIZ_ANALYZE
-            pendingPrompt = "请分析屏幕上的题目，并给出详细解答。"
-            captureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
+            launchDebugCapture(AssistOperation.QUIZ_ANALYZE, "请分析屏幕上的题目，并给出详细解答。")
         }
         val isDebuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (!isDebuggable) {
@@ -400,6 +395,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun launchDebugCapture(operation: AssistOperation?, prompt: String) {
+        val targetPackageName = ScreenAskAccessibilityService.active()
+            ?.findBestTargetPackageName(applicationContext.packageName)
+        if (preferences.isPackageBlocked(targetPackageName)) {
+            updateStatus("已阻止从敏感应用读取屏幕内容：$targetPackageName")
+            return
+        }
+        pendingOperation = operation
+        pendingPrompt = prompt
+        captureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
+    }
+
     private fun handleCapturedBitmap(result: Result<Bitmap>) {
         runOnUiThread {
             result.onFailure { error ->
@@ -447,7 +454,8 @@ class MainActivity : AppCompatActivity() {
                         operation = operation,
                         rawText = rawText,
                         scene = lastOcr?.scene ?: "unknown",
-                        userPrompt = prompt
+                        userPrompt = prompt,
+                        translationTarget = preferences.getTranslationTargetLanguage()
                     )
                 )
 

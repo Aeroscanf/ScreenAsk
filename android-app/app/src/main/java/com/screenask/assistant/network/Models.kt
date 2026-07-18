@@ -9,7 +9,9 @@ data class ConfigStatus(
     val model: String? = null,
     val inputMode: ModelInputMode = ModelInputMode.AUTO,
     val maskedApiKey: String? = null,
-    val lastValidatedAt: String? = null
+    val lastValidatedAt: String? = null,
+    val profileId: String? = null,
+    val profileLabel: String? = null
 )
 
 data class AssistResult(
@@ -27,7 +29,8 @@ data class AssistRequest(
     val scene: String,
     val userPrompt: String,
     val screenshotDataUrl: String? = null,
-    val conversation: List<ConversationTurn> = emptyList()
+    val conversation: List<ConversationTurn> = emptyList(),
+    val translationTarget: String = "中文"
 )
 
 data class ConversationTurn(

@@ -44,6 +44,10 @@ class ScreenAskAccessibilityService : AccessibilityService() {
         return findBestTargetWindow(ownPackageName)?.id
     }
 
+    fun findBestTargetPackageName(ownPackageName: String): String? {
+        return findBestTargetWindow(ownPackageName)?.packageNameOrNull()
+    }
+
     fun extractBestWindowText(
         ownPackageName: String,
         operation: AssistOperation,

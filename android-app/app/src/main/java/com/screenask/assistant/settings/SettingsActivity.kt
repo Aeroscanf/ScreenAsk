@@ -14,8 +14,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import com.screenask.assistant.ai.AssistOperation
 import com.screenask.assistant.data.AppPreferences
+import com.screenask.assistant.data.ProviderProfile
 import com.screenask.assistant.network.ConfigStatus
 import com.screenask.assistant.network.ScreenAskApiClient
 import com.screenask.assistant.ui.ScreenAskUi
@@ -31,7 +34,11 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var providerBaseUrlInput: EditText
     private lateinit var apiKeyInput: EditText
     private lateinit var modelInput: EditText
+    private lateinit var profileNameInput: EditText
+    private lateinit var translationTargetInput: EditText
+    private lateinit var blockedPackagesInput: EditText
     private lateinit var providerPresetSpinner: Spinner
+    private lateinit var profileSpinner: Spinner
     private lateinit var statusText: TextView
     private lateinit var diagnosticsText: TextView
     private val inputModeButtons = mutableMapOf<ModelInputMode, Button>()
@@ -41,6 +48,9 @@ class SettingsActivity : AppCompatActivity() {
     private var lastDiagnosticError: String? = null
     private var lastDiagnosticSuccess: String? = null
     private var suppressPresetCallbacks = false
+    private var suppressProfileCallbacks = false
+    private var availableProfiles: List<ProviderProfile> = emptyList()
+    private var editingProfileId: String? = null
 
     private val providerPresets = listOf(
         ProviderPreset(
@@ -98,12 +108,19 @@ class SettingsActivity : AppCompatActivity() {
             ).apply { bottomMargin = (20 * dp).toInt() }
         }
 
+        profileNameInput = createInput("配置名称，例如：日常问答", InputType.TYPE_CLASS_TEXT)
+        profileSpinner = createSpinner()
         providerBaseUrlInput = createInput("模型服务地址", InputType.TYPE_CLASS_TEXT)
         apiKeyInput = createInput(
             "API Key（已保存时可留空）",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         )
         modelInput = createInput("模型名称", InputType.TYPE_CLASS_TEXT)
+        translationTargetInput = createInput("翻译目标语言（默认中文）", InputType.TYPE_CLASS_TEXT)
+        blockedPackagesInput = createInput("敏感应用包名（每行一个，可留空）", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
+            minLines = 3
+            maxLines = 6
+        }
         providerPresetSpinner = createSpinner()
         val inputModeCard = createCard("模型输入方式").apply {
             addView(createBodyText("自动模式会识别 Qwen3.5、Qwen-VL、Gemini 和 GPT 视觉模型；判断不准时可手动覆盖。"))
@@ -123,6 +140,22 @@ class SettingsActivity : AppCompatActivity() {
 
         val btnTestConfig = createButton("测试配置", false) { testConfig() }
         val btnSaveConfig = createButton("保存配置", true) { saveConfig() }
+
+        val profileCard = createCard("模型配置档案").apply {
+            addView(createBodyText("每个档案独立保存服务地址、API Key、模型和输入方式。操作未单独分配时会跟随当前档案。"))
+            addView(createFieldLabel("当前档案"))
+            addView(profileSpinner)
+            addView(profileNameInput)
+            addView(createButton("新建配置", false) { beginNewProfile() })
+            addView(createButton("分配各操作使用的配置", false) { showOperationBindings() })
+        }
+
+        val privacyCard = createCard("翻译与隐私").apply {
+            addView(createBodyText("翻译默认输出中文。敏感应用名单中的包名不会被截图、识别或发送给模型。"))
+            addView(translationTargetInput)
+            addView(blockedPackagesInput)
+            addView(createButton("调整悬浮窗快捷操作", false) { showQuickActionOrdering() })
+        }
 
         val presetCard = createCard("API 预设").apply {
             addView(createBodyText("选择不同厂商或地域后，只会自动填入对应 base URL。模型名称按账号可用模型手动填写，保存后下次会自动读取。"))
@@ -173,7 +206,10 @@ class SettingsActivity : AppCompatActivity() {
 
         providerBaseUrlInput.setText(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
         modelInput.setText(AppPreferences.DEFAULT_PROVIDER_MODEL)
+        translationTargetInput.setText(preferences.getTranslationTargetLanguage())
+        blockedPackagesInput.setText(preferences.getBlockedPackageNames().sorted().joinToString("\n"))
         configurePresetControls()
+        configureProfileControls()
         syncPresetSelection(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
 
         val content = LinearLayout(this).apply {
@@ -185,11 +221,13 @@ class SettingsActivity : AppCompatActivity() {
             addView(title)
             addView(subtitle)
             addView(quickTipsCard)
+            addView(profileCard)
             addView(presetCard)
             addView(providerBaseUrlInput)
             addView(apiKeyInput)
             addView(modelInput)
             addView(inputModeCard)
+            addView(privacyCard)
             addView(btnApplyCurrentPreset)
             addView(btnTestConfig)
             addView(btnSaveConfig)
@@ -283,6 +321,131 @@ class SettingsActivity : AppCompatActivity() {
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
+    }
+
+    private fun configureProfileControls() {
+        profileSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressProfileCallbacks) return
+                val profile = availableProfiles.getOrNull(position) ?: return
+                if (profile.id == editingProfileId) return
+                updateStatus("正在切换模型配置...")
+                executor.execute {
+                    runCatching { preferences.activateProfile(profile.id) }
+                        .onSuccess { runOnUiThread { loadConfigStatus() } }
+                        .onFailure { error ->
+                            runOnUiThread {
+                                lastDiagnosticError = error.message.orEmpty()
+                                updateStatus("切换配置失败：${error.message}")
+                                renderDiagnostics()
+                            }
+                        }
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+    }
+
+    private fun refreshProfileSelector(selectedProfileId: String?) {
+        availableProfiles = preferences.getProfiles()
+        suppressProfileCallbacks = true
+        profileSpinner.adapter = createSpinnerAdapter(availableProfiles.map { profile -> profile.label })
+        val index = availableProfiles.indexOfFirst { it.id == selectedProfileId }.takeIf { it >= 0 } ?: 0
+        if (availableProfiles.isNotEmpty()) {
+            profileSpinner.setSelection(index, false)
+        }
+        suppressProfileCallbacks = false
+    }
+
+    private fun beginNewProfile() {
+        editingProfileId = null
+        profileNameInput.setText("")
+        providerBaseUrlInput.setText(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
+        modelInput.setText("")
+        apiKeyInput.setText("")
+        selectInputMode(ModelInputMode.AUTO)
+        syncPresetSelection(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
+        lastDiagnosticError = null
+        lastDiagnosticSuccess = "正在创建新的本地模型配置。"
+        updateStatus("请填写新配置的名称、API Key 和模型名称。")
+        renderDiagnostics()
+        profileNameInput.requestFocus()
+    }
+
+    private fun showOperationBindings() {
+        val profiles = preferences.getProfiles()
+        if (profiles.isEmpty()) {
+            updateStatus("请先保存至少一个模型配置。")
+            return
+        }
+        val operations = AssistOperation.entries
+        AlertDialog.Builder(this)
+            .setTitle("选择要分配的操作")
+            .setItems(operations.map(::operationLabel).toTypedArray()) { _, operationIndex ->
+                val operation = operations[operationIndex]
+                val bindings = preferences.getOperationBindings()
+                val options = listOf("跟随当前配置") + profiles.map { it.label }
+                val selected = bindings[operation]
+                    ?.let { boundId -> profiles.indexOfFirst { it.id == boundId }.takeIf { it >= 0 }?.plus(1) }
+                    ?: 0
+                AlertDialog.Builder(this)
+                    .setTitle("${operationLabel(operation)} 使用的配置")
+                    .setSingleChoiceItems(options.toTypedArray(), selected) { dialog, choice ->
+                        preferences.bindOperationProfile(operation, profiles.getOrNull(choice - 1)?.id)
+                        dialog.dismiss()
+                        lastDiagnosticSuccess = "已更新${operationLabel(operation)}的模型配置分配。"
+                        updateStatus("操作分配已保存。")
+                        renderDiagnostics()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showQuickActionOrdering() {
+        val operations = AssistOperation.entries.toList()
+        val current = preferences.getQuickActionOrder()
+        val currentFirstIndex = current.firstOrNull()?.let(operations::indexOf)?.takeIf { it >= 0 } ?: 0
+        AlertDialog.Builder(this)
+            .setTitle("选择第一个快捷操作")
+            .setSingleChoiceItems(
+                operations.map(::operationLabel).toTypedArray(),
+                currentFirstIndex
+            ) { firstDialog, firstIndex ->
+                firstDialog.dismiss()
+                val first = operations[firstIndex]
+                val remaining = operations.filter { it != first }
+                val currentSecond = current.firstOrNull { it != first }
+                val currentSecondIndex = currentSecond?.let(remaining::indexOf)?.takeIf { it >= 0 } ?: 0
+                AlertDialog.Builder(this)
+                    .setTitle("选择第二个快捷操作")
+                    .setSingleChoiceItems(
+                        remaining.map(::operationLabel).toTypedArray(),
+                        currentSecondIndex
+                    ) { secondDialog, secondIndex ->
+                        preferences.saveQuickActionOrder(listOf(first, remaining[secondIndex]))
+                        secondDialog.dismiss()
+                        lastDiagnosticSuccess = "悬浮窗快捷操作顺序已更新，下次展开悬浮窗时生效。"
+                        updateStatus("快捷操作顺序已保存。")
+                        renderDiagnostics()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun operationLabel(operation: AssistOperation): String = when (operation) {
+        AssistOperation.ASK -> "Ask 提问"
+        AssistOperation.TRANSLATE -> "翻译"
+        AssistOperation.SUMMARIZE -> "总结"
+        AssistOperation.SIMPLIFY -> "简化"
+        AssistOperation.EXTRACT_KEY_POINTS -> "关键点"
+        AssistOperation.QUIZ_ANALYZE -> "题目解析"
     }
 
     private fun createSpinnerAdapter(items: List<String>): ArrayAdapter<String> {
@@ -397,10 +560,15 @@ class SettingsActivity : AppCompatActivity() {
             try {
                 val status = apiClient.getConfigStatus()
                 runOnUiThread {
+                    editingProfileId = status.profileId
+                    refreshProfileSelector(status.profileId)
+                    profileNameInput.setText(status.profileLabel ?: "")
                     providerBaseUrlInput.setText(status.baseUrl ?: AppPreferences.DEFAULT_PROVIDER_BASE_URL)
                     modelInput.setText(status.model ?: AppPreferences.DEFAULT_PROVIDER_MODEL)
                     syncPresetSelection(status.baseUrl ?: AppPreferences.DEFAULT_PROVIDER_BASE_URL)
                     apiKeyInput.setText("")
+                    translationTargetInput.setText(preferences.getTranslationTargetLanguage())
+                    blockedPackagesInput.setText(preferences.getBlockedPackageNames().sorted().joinToString("\n"))
                     lastKnownConfigStatus = status
                     selectInputMode(status.inputMode)
                     lastDiagnosticError = null
@@ -456,12 +624,28 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun saveConfig() {
         val payload = gatherPayload(requireApiKey = true) ?: return
+        val translationTarget = translationTargetInput.text.toString().trim()
+        val blockedPackages = blockedPackagesInput.text.toString()
+            .split(',', '\n', '\r')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
         updateStatus("正在保存配置...")
         executor.execute {
             try {
-                preferences.saveModelInputMode(selectedInputMode)
-                val saved = apiClient.saveConfig(payload.baseUrl, payload.apiKey, payload.model)
+                val saved = apiClient.saveProfileConfig(
+                    profileId = editingProfileId,
+                    label = payload.profileLabel,
+                    baseUrl = payload.baseUrl,
+                    apiKey = payload.apiKey,
+                    model = payload.model,
+                    inputMode = selectedInputMode
+                )
+                preferences.saveTranslationTargetLanguage(translationTarget)
+                preferences.saveBlockedPackageNames(blockedPackages)
                 runOnUiThread {
+                    editingProfileId = saved.profileId
+                    refreshProfileSelector(saved.profileId)
+                    profileNameInput.setText(saved.profileLabel.orEmpty())
                     providerBaseUrlInput.setText(saved.baseUrl.orEmpty())
                     modelInput.setText(saved.model.orEmpty())
                     syncPresetSelection(saved.baseUrl)
@@ -484,22 +668,14 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun deleteConfig() {
-        updateStatus("正在删除配置...")
+        updateStatus("正在删除当前配置...")
         executor.execute {
             try {
-                apiClient.deleteConfig()
+                editingProfileId?.let(preferences::deleteProfile) ?: apiClient.deleteConfig()
                 runOnUiThread {
-                    providerBaseUrlInput.setText(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
-                    modelInput.setText(AppPreferences.DEFAULT_PROVIDER_MODEL)
-                    syncPresetSelection(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
-                    apiKeyInput.setText("")
-                    lastKnownConfigStatus = ConfigStatus(configured = false)
-                    selectInputMode(ModelInputMode.AUTO)
-                    preferences.saveModelInputMode(ModelInputMode.AUTO)
                     lastDiagnosticError = null
-                    lastDiagnosticSuccess = "已删除本机保存的模型配置。"
-                    updateStatus("配置已删除。")
-                    renderDiagnostics()
+                    lastDiagnosticSuccess = "已删除当前模型配置。"
+                    loadConfigStatus()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
@@ -519,8 +695,15 @@ class SettingsActivity : AppCompatActivity() {
 
         val baseUrl = providerBaseUrlInput.text.toString().trim()
         val apiKey = apiKeyInput.text.toString().trim()
-        val effectiveApiKey = apiKey.ifBlank { preferences.getProviderApiKey().trim() }
+        val effectiveApiKey = apiKey.ifBlank {
+            if (editingProfileId != null && editingProfileId == preferences.getActiveProfileId()) {
+                preferences.getProviderApiKey().trim()
+            } else {
+                ""
+            }
+        }
         val model = modelInput.text.toString().trim()
+        val profileLabel = profileNameInput.text.toString().trim()
 
         var hasError = false
 
@@ -550,7 +733,7 @@ class SettingsActivity : AppCompatActivity() {
             return null
         }
 
-        return SettingsPayload(baseUrl, effectiveApiKey, model)
+        return SettingsPayload(baseUrl, effectiveApiKey, model, profileLabel)
     }
 
     private fun updateStatus(message: String) {
@@ -700,7 +883,8 @@ class SettingsActivity : AppCompatActivity() {
     private data class SettingsPayload(
         val baseUrl: String,
         val apiKey: String,
-        val model: String
+        val model: String,
+        val profileLabel: String
     )
 
     private data class ProviderPreset(
