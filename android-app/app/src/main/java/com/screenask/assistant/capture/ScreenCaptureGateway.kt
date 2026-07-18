@@ -2,100 +2,151 @@ package com.screenask.assistant.capture
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 class CaptureAuthorizationRequiredException : IllegalStateException(
-    "请先允许屏问进行屏幕捕获，然后再试一次。"
+    "请先开启屏问的清晰截图服务，然后再试一次。"
 )
 
 class CaptureHandle internal constructor(private val cancelAction: () -> Unit) {
     fun cancel() = cancelAction()
 }
 
-/** Routes every regular screen capture through the active MediaProjection session. */
+/** Routes regular captures through Android's high-fidelity accessibility screenshot APIs. */
 object ScreenCaptureGateway {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val nextRequestId = AtomicLong(1L)
 
-    fun isCaptureSessionActive(): Boolean = ScreenCaptureService.hasPersistentSession()
+    fun availability(context: Context): CaptureAvailability =
+        ScreenAskAccessibilityService.availability(context.applicationContext)
+
+    fun isAccessibilityCaptureReady(context: Context): Boolean =
+        ScreenAskAccessibilityService.isEnabledOrConnecting(context.applicationContext)
 
     fun capture(
         context: Context,
         beforeFullScreenCapture: (() -> Unit)? = null,
         callback: (Result<Bitmap>) -> Unit
     ): CaptureHandle {
-        val requestId = nextRequestId.getAndIncrement()
-        val completed = AtomicBoolean(false)
-        val cancelled = AtomicBoolean(false)
         val appContext = context.applicationContext
         val startedAtMs = SystemClock.elapsedRealtime()
+        val completed = AtomicBoolean(false)
+        val cancelled = AtomicBoolean(false)
 
         fun finish(result: Result<Bitmap>) {
             if (!completed.compareAndSet(false, true) || cancelled.get()) {
                 result.getOrNull()?.recycle()
                 return
             }
-            CaptureResultBus.unregister(requestId)
             val bitmap = result.getOrNull()
             if (bitmap != null) {
                 Log.d(
                     PERF_TAG,
-                    "projection capture request=$requestId delivered size=${bitmap.width}x${bitmap.height} " +
+                    "accessibility capture delivered size=${bitmap.width}x${bitmap.height} " +
                         "in ${SystemClock.elapsedRealtime() - startedAtMs}ms"
                 )
             } else {
                 Log.w(
                     PERF_TAG,
-                    "projection capture request=$requestId failed in " +
-                        "${SystemClock.elapsedRealtime() - startedAtMs}ms: ${result.exceptionOrNull()?.message}"
+                    "accessibility capture failed in ${SystemClock.elapsedRealtime() - startedAtMs}ms: " +
+                        result.exceptionOrNull()?.message
                 )
             }
             callback(result)
         }
 
-        if (!isCaptureSessionActive()) {
-            mainHandler.post { finish(Result.failure(CaptureAuthorizationRequiredException())) }
-            return CaptureHandle { cancelled.set(true) }
+        fun captureWithService(service: ScreenAskAccessibilityService) {
+            if (cancelled.get()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val windowId = service.findBestTargetWindowId(appContext.packageName)
+                if (windowId != null) {
+                    Log.d(PERF_TAG, "accessibility window capture requested windowId=$windowId")
+                    service.captureWindow(windowId) { result ->
+                        if (result.isSuccess) {
+                            finish(result)
+                        } else {
+                            Log.w(
+                                PERF_TAG,
+                                "window capture failed; falling back to display: ${result.exceptionOrNull()?.message}"
+                            )
+                            captureDisplayAfterOverlayHide(
+                                service,
+                                beforeFullScreenCapture,
+                                cancelled,
+                                ::finish
+                            )
+                        }
+                    }
+                    return
+                }
+            }
+            captureDisplayAfterOverlayHide(service, beforeFullScreenCapture, cancelled, ::finish)
         }
 
-        CaptureResultBus.register(requestId, ::finish)
+        when (availability(appContext)) {
+            CaptureAvailability.DISABLED -> {
+                mainHandler.post {
+                    finish(Result.failure(CaptureAuthorizationRequiredException()))
+                }
+            }
+
+            CaptureAvailability.ENABLED_CONNECTING -> {
+                Log.d(PERF_TAG, "accessibility enabled; waiting for service connection")
+                ScreenAskAccessibilityService.awaitConnection(appContext) { service ->
+                    if (service == null) {
+                        finish(
+                            Result.failure(
+                                IllegalStateException("清晰截图服务正在连接，请稍候两秒后重试；无需重新开启。")
+                            )
+                        )
+                    } else {
+                        captureWithService(service)
+                    }
+                }
+            }
+
+            CaptureAvailability.CONNECTED -> {
+                val service = ScreenAskAccessibilityService.active()
+                if (service == null) {
+                    finish(Result.failure(IllegalStateException("清晰截图服务正在重连，请稍后重试。")))
+                } else {
+                    captureWithService(service)
+                }
+            }
+        }
+
+        return CaptureHandle { cancelled.set(true) }
+    }
+
+    private fun captureDisplayAfterOverlayHide(
+        service: ScreenAskAccessibilityService,
+        beforeFullScreenCapture: (() -> Unit)?,
+        cancelled: AtomicBoolean,
+        finish: (Result<Bitmap>) -> Unit
+    ) {
         mainHandler.post {
             if (cancelled.get()) return@post
-            if (!isCaptureSessionActive()) {
-                finish(Result.failure(CaptureAuthorizationRequiredException()))
-                return@post
-            }
             try {
-                beforeFullScreenCapture?.invoke()
+                if (beforeFullScreenCapture == null) {
+                    service.captureDisplay(finish)
+                    return@post
+                }
+                beforeFullScreenCapture.invoke()
                 Choreographer.getInstance().postFrameCallback {
                     mainHandler.postDelayed(
                         {
-                            if (cancelled.get()) return@postDelayed
-                            if (!isCaptureSessionActive()) {
-                                finish(Result.failure(CaptureAuthorizationRequiredException()))
-                            } else {
-                                Log.d(PERF_TAG, "projection capture requested request=$requestId")
-                                ScreenCaptureService.requestPersistentCapture(appContext, requestId)
-                            }
+                            if (!cancelled.get()) service.captureDisplay(finish)
                         },
                         FULL_SCREEN_AFTER_FRAME_DELAY_MS
                     )
                 }
             } catch (error: Exception) {
                 finish(Result.failure(error))
-            }
-        }
-
-        return CaptureHandle {
-            if (cancelled.compareAndSet(false, true)) {
-                CaptureResultBus.unregister(requestId)
-                ScreenCaptureService.cancelPersistentCapture(appContext, requestId)
             }
         }
     }

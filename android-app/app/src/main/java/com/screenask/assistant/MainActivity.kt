@@ -16,7 +16,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import com.screenask.assistant.capture.CapturePermissionActivity
+import com.screenask.assistant.capture.AccessibilitySetupActivity
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.overlay.OverlayService
@@ -35,7 +35,7 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (!granted) {
-                updateNotice("通知权限未开启。屏幕捕获仍可使用，但系统可能更容易停止后台会话。")
+                updateNotice("通知权限未开启。悬浮入口仍可使用，但系统可能更容易停止后台服务。")
             }
             if (startAfterNotificationPermission) {
                 startAfterNotificationPermission = false
@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = (4 * dp).toInt() }
         })
         modelRow = createStatusRow("模型连接")
-        captureRow = createStatusRow("屏幕捕获")
+        captureRow = createStatusRow("清晰截图")
         overlayRow = createStatusRow("悬浮入口")
         content.addView(modelRow.container)
         content.addView(ScreenAskUi.divider(this).apply { layoutParams = dividerParams() })
@@ -133,22 +133,22 @@ class MainActivity : AppCompatActivity() {
             actionText = if (modelConfigured) "设置" else "配置"
         ) { startActivity(Intent(this, SettingsActivity::class.java)) }
 
-        val captureActive = ScreenCaptureGateway.isCaptureSessionActive()
+        val captureEnabled = ScreenCaptureGateway.isAccessibilityCaptureReady(this)
         updateRow(
             row = captureRow,
-            detail = if (captureActive) {
-                "当前屏幕捕获会话已开启，连续操作不需要重复授权。"
+            detail = if (captureEnabled) {
+                "清晰截图服务已开启。普通退出应用后无需再次开启。"
             } else {
-                "首次启动悬浮入口时，系统会请求一次屏幕捕获授权。"
+                "点“开启”会跳到系统无障碍页，首次只需开启一次“屏问”。"
             },
-            chipText = if (captureActive) "已开启" else "未开启",
-            tone = if (captureActive) ScreenAskUi.Tone.Success else ScreenAskUi.Tone.Neutral,
-            actionText = if (captureActive) "说明" else "开启"
+            chipText = if (captureEnabled) "已开启" else "未开启",
+            tone = if (captureEnabled) ScreenAskUi.Tone.Success else ScreenAskUi.Tone.Warning,
+            actionText = if (captureEnabled) "管理" else "开启"
         ) {
-            if (captureActive) {
-                updateNotice("会话会在悬浮入口关闭、设备锁屏或系统停止投屏后结束。")
+            if (captureEnabled) {
+                updateNotice("清晰截图由系统无障碍服务提供；你可以随时在系统设置中关闭它。")
             } else if (modelConfigured && Settings.canDrawOverlays(this)) {
-                startActivity(CapturePermissionActivity.createOnboardingIntent(this))
+                startActivity(AccessibilitySetupActivity.createOnboardingIntent(this))
             } else {
                 updateNotice("请先完成模型配置并允许悬浮窗。")
             }
@@ -174,7 +174,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleOverlay() {
         if (OverlayService.isRunning()) {
             OverlayService.stop(this)
-            updateNotice("悬浮入口和屏幕捕获会话已关闭。")
+            updateNotice("悬浮入口已关闭；清晰截图服务仍保持开启。")
             renderHome()
             return
         }
@@ -200,12 +200,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun beginOverlayStart() {
-        if (ScreenCaptureGateway.isCaptureSessionActive()) {
+        if (ScreenCaptureGateway.isAccessibilityCaptureReady(this)) {
             OverlayService.start(this)
             updateNotice("悬浮入口已显示。")
         } else {
-            updateNotice("请在系统弹窗中允许屏幕捕获。")
-            startActivity(CapturePermissionActivity.createStartOverlayIntent(this))
+            updateNotice("请在系统无障碍页中开启“屏问”的清晰截图服务。")
+            startActivity(AccessibilitySetupActivity.createStartOverlayIntent(this))
         }
     }
 

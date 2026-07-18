@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="colorPrimary">#171717</color>
-    <color name="colorPrimaryDark">#050505</color>
-    <color name="colorAccent">#171717</color>
-    <color name="colorIconBackground">#171717</color>
-    <color name="colorBackground">#F7F7F8</color>
+    <color name="colorPrimary">#0F766E</color>
+    <color name="colorPrimaryDark">#075F56</color>
+    <color name="colorAccent">#0F766E</color>
+    <color name="colorIconBackground">#0F766E</color>
+    <color name="colorBackground">#F4F6F5</color>
     <color name="colorSurface">#FFFFFF</color>
-    <color name="colorTextPrimary">#0D0D0D</color>
-    <color name="colorTextSecondary">#6B6B6B</color>
-    <color name="colorDivider">#E5E5E5</color>
+    <color name="colorTextPrimary">#161A19</color>
+    <color name="colorTextSecondary">#66716D</color>
+    <color name="colorDivider">#DDE4E1</color>
 </resources>

@@ -14,7 +14,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.screenask.assistant.ai.AssistOperation
-import com.screenask.assistant.capture.CapturePermissionActivity
+import com.screenask.assistant.capture.AccessibilitySetupActivity
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.ui.ScreenAskUi
 
@@ -91,8 +91,8 @@ class OverlayActionActivity : AppCompatActivity() {
         card.addView(requireNotNull(statusText))
         card.addView(createButton("提问", true) { runOperation(AssistOperation.ASK) })
         card.addView(createButton("翻译", false) { runOperation(AssistOperation.TRANSLATE) })
-        card.addView(createButton("允许屏幕捕获", false) {
-            startActivity(CapturePermissionActivity.createOnboardingIntent(this))
+        card.addView(createButton("开启清晰截图", false) {
+            startActivity(AccessibilitySetupActivity.createOnboardingIntent(this))
         })
         card.addView(createButton("显示悬浮 Logo", false) {
             OverlayService.revealOverlay(applicationContext)
@@ -124,9 +124,9 @@ class OverlayActionActivity : AppCompatActivity() {
     }
 
     private fun runOperation(operation: AssistOperation) {
-        if (!ScreenCaptureGateway.isCaptureSessionActive()) {
-            statusText?.text = "请先在系统弹窗中允许屏幕捕获。"
-            startActivity(CapturePermissionActivity.createOperationIntent(this, operation, ""))
+        if (!ScreenCaptureGateway.isAccessibilityCaptureReady(this)) {
+            statusText?.text = "请先在系统无障碍页面中开启“屏问”。"
+            startActivity(AccessibilitySetupActivity.createOperationIntent(this, operation, ""))
             return
         }
         statusText?.text = "正在读取当前屏幕..."
@@ -135,10 +135,10 @@ class OverlayActionActivity : AppCompatActivity() {
     }
 
     private fun refreshStatus() {
-        statusText?.text = if (ScreenCaptureGateway.isCaptureSessionActive()) {
-            "屏幕捕获会话已开启，可直接执行操作。"
+        statusText?.text = if (ScreenCaptureGateway.isAccessibilityCaptureReady(this)) {
+            "清晰截图服务已开启，可直接执行操作。"
         } else {
-            "尚未开启屏幕捕获。首次使用时在系统弹窗中确认即可。"
+            "尚未开启清晰截图。第一次在系统无障碍页面开启“屏问”即可。"
         }
     }
 

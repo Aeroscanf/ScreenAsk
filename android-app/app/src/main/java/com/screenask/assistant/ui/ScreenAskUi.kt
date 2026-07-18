@@ -36,43 +36,43 @@ object ScreenAskUi {
     )
 
     private val light = Palette(
-        ink = Color.parseColor("#0D0D0D"),
-        muted = Color.parseColor("#6B6B6B"),
-        subtle = Color.parseColor("#8E8E8E"),
-        primary = Color.parseColor("#171717"),
-        primaryDark = Color.parseColor("#050505"),
-        primarySoft = Color.parseColor("#E9E9E9"),
-        accent = Color.parseColor("#0B57D0"),
-        page = Color.parseColor("#F7F7F8"),
+        ink = Color.parseColor("#161A19"),
+        muted = Color.parseColor("#66716D"),
+        subtle = Color.parseColor("#88928E"),
+        primary = Color.parseColor("#0F766E"),
+        primaryDark = Color.parseColor("#075F56"),
+        primarySoft = Color.parseColor("#E7F4F1"),
+        accent = Color.parseColor("#0F766E"),
+        page = Color.parseColor("#F4F6F5"),
         surface = Color.WHITE,
-        surfaceSoft = Color.parseColor("#F0F0F0"),
-        border = Color.parseColor("#E5E5E5"),
+        surfaceSoft = Color.parseColor("#F1F5F3"),
+        border = Color.parseColor("#DDE4E1"),
         danger = Color.parseColor("#B42318"),
         dangerSoft = Color.parseColor("#FDECEC"),
         warning = Color.parseColor("#9A6700"),
         warningSoft = Color.parseColor("#FFF4D6"),
-        success = Color.parseColor("#0B57D0"),
-        successSoft = Color.parseColor("#E8F0FE")
+        success = Color.parseColor("#0F766E"),
+        successSoft = Color.parseColor("#E7F4F1")
     )
 
     private val dark = Palette(
-        ink = Color.parseColor("#ECECEC"),
-        muted = Color.parseColor("#B4B4B4"),
-        subtle = Color.parseColor("#929292"),
-        primary = Color.parseColor("#F5F5F5"),
-        primaryDark = Color.parseColor("#FFFFFF"),
-        primarySoft = Color.parseColor("#3A3A3A"),
-        accent = Color.parseColor("#8AB4F8"),
-        page = Color.parseColor("#212121"),
-        surface = Color.parseColor("#2F2F2F"),
-        surfaceSoft = Color.parseColor("#383838"),
-        border = Color.parseColor("#424242"),
+        ink = Color.parseColor("#F2F5F4"),
+        muted = Color.parseColor("#A7B1AD"),
+        subtle = Color.parseColor("#7F8B86"),
+        primary = Color.parseColor("#5BC4B4"),
+        primaryDark = Color.parseColor("#A8F1E2"),
+        primarySoft = Color.parseColor("#193D37"),
+        accent = Color.parseColor("#5BC4B4"),
+        page = Color.parseColor("#141716"),
+        surface = Color.parseColor("#1D2220"),
+        surfaceSoft = Color.parseColor("#252C29"),
+        border = Color.parseColor("#36403B"),
         danger = Color.parseColor("#FF8A80"),
         dangerSoft = Color.parseColor("#4A2927"),
         warning = Color.parseColor("#F4D06F"),
         warningSoft = Color.parseColor("#4A3A1C"),
-        success = Color.parseColor("#A8C7FA"),
-        successSoft = Color.parseColor("#24324A")
+        success = Color.parseColor("#5BC4B4"),
+        successSoft = Color.parseColor("#193D37")
     )
 
     @Volatile
@@ -103,10 +103,10 @@ object ScreenAskUi {
     val WarningSoft: Int get() = palette.warningSoft
     val Success: Int get() = palette.success
     val SuccessSoft: Int get() = palette.successSoft
-    val OnPrimary: Int get() = if (darkMode) Color.parseColor("#171717") else Color.WHITE
-    val FloatingSurface: Int get() = if (darkMode) Color.parseColor("#1F1F1F") else Color.WHITE
-    val FloatingMark: Int get() = if (darkMode) Color.parseColor("#F5F5F5") else Color.parseColor("#111111")
-    val FloatingBorder: Int get() = if (darkMode) Color.parseColor("#3A3A3A") else Color.parseColor("#DADADA")
+    val OnPrimary: Int get() = if (darkMode) Color.parseColor("#10302B") else Color.WHITE
+    val FloatingSurface: Int get() = if (darkMode) Color.parseColor("#1D2220") else Color.WHITE
+    val FloatingMark: Int get() = if (darkMode) Color.parseColor("#EAF3F1") else Color.parseColor("#15201D")
+    val FloatingBorder: Int get() = if (darkMode) Color.parseColor("#36403B") else Color.parseColor("#D8E2DE")
 
     enum class ButtonStyle { Primary, Secondary, Quiet, Danger }
 
@@ -185,9 +185,9 @@ object ScreenAskUi {
         text = label
         isAllCaps = false
         textSize = 14f
-        minHeight = dp(context, 44)
+        minHeight = dp(context, 48)
         minWidth = 0
-        minimumHeight = dp(context, 44)
+        minimumHeight = dp(context, 48)
         minimumWidth = 0
         stateListAnimator = null
         setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8))

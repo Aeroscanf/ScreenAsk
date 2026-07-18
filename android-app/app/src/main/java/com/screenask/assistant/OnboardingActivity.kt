@@ -11,7 +11,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import com.screenask.assistant.capture.CapturePermissionActivity
+import com.screenask.assistant.capture.AccessibilitySetupActivity
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.settings.SettingsActivity
@@ -148,14 +148,14 @@ class OnboardingActivity : AppCompatActivity() {
             }
 
             STEP_CAPTURE -> {
-                titleText.text = "允许屏幕捕获"
-                descriptionText.text = "屏问会在本次使用期间读取你确认共享的屏幕，用于提问、翻译和总结。"
+                titleText.text = "开启清晰截图"
+                descriptionText.text = "屏问只会在你主动提问、翻译或总结时截取当前屏幕，用于理解页面内容。"
                 detailText.text = if (complete) {
-                    "屏幕捕获会话已开启，可以开始使用。"
+                    "清晰截图服务已开启，可以开始使用。"
                 } else {
-                    "系统会显示一次确认弹窗。会话会在关闭悬浮入口、锁屏或系统停止投屏后结束；下次使用时再确认即可。"
+                    "点击后会打开系统无障碍页面。找到“屏问”并开启一次；以后普通退出应用后不用重新设置。"
                 }
-                primaryButton.text = if (complete) "完成" else "允许屏幕捕获"
+                primaryButton.text = if (complete) "完成" else "开启清晰截图"
             }
         }
     }
@@ -194,7 +194,7 @@ class OnboardingActivity : AppCompatActivity() {
             STEP_OVERLAY -> startActivity(
                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
             )
-            STEP_CAPTURE -> startActivity(CapturePermissionActivity.createOnboardingIntent(this))
+            STEP_CAPTURE -> startActivity(AccessibilitySetupActivity.createOnboardingIntent(this))
         }
     }
 
@@ -212,7 +212,7 @@ class OnboardingActivity : AppCompatActivity() {
     private fun isStepComplete(step: Int): Boolean = when (step) {
         STEP_MODEL -> preferences.isProviderConfigured()
         STEP_OVERLAY -> Settings.canDrawOverlays(this)
-        STEP_CAPTURE -> ScreenCaptureGateway.isCaptureSessionActive()
+        STEP_CAPTURE -> ScreenCaptureGateway.isAccessibilityCaptureReady(this)
         else -> true
     }
 

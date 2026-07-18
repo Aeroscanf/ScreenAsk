@@ -27,4 +27,5 @@
     <string name="overlay_translate_hint">翻译补充要求</string>
     <string name="overlay_ask_helper">输入你的问题，屏问会结合屏幕文字识别结果进行回答。</string>
     <string name="overlay_translate_helper">留空则默认将当前屏幕内容翻译成中文。</string>
+    <string name="accessibility_service_description">用于在用户主动提问时截取当前屏幕，以提供清晰的屏幕分析、翻译和总结。</string>
 </resources>
