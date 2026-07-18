@@ -2,7 +2,6 @@ package com.screenask.assistant
 
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -12,7 +11,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import com.screenask.assistant.capture.ScreenAskAccessibilityService
+import com.screenask.assistant.capture.CapturePermissionActivity
+import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.settings.SettingsActivity
 import com.screenask.assistant.ui.ScreenAskUi
@@ -147,17 +147,15 @@ class OnboardingActivity : AppCompatActivity() {
                 primaryButton.text = if (complete) "继续" else "打开系统设置"
             }
 
-            STEP_ACCESSIBILITY -> {
-                titleText.text = "开启无障碍截图"
-                descriptionText.text = "这是屏问快速、清晰读取当前页面的主能力。"
-                detailText.text = buildString {
-                    append("只需开启一次。退出屏问后系统会保留这个选择，屏问会自动等待服务回连。")
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        append("若从文件安装的 APK 被系统限制，请先到应用详情的更多设置中允许受限设置。")
-                    }
-                    if (complete) append(" 已开启，可以开始使用。")
+            STEP_CAPTURE -> {
+                titleText.text = "允许屏幕捕获"
+                descriptionText.text = "屏问会在本次使用期间读取你确认共享的屏幕，用于提问、翻译和总结。"
+                detailText.text = if (complete) {
+                    "屏幕捕获会话已开启，可以开始使用。"
+                } else {
+                    "系统会显示一次确认弹窗。会话会在关闭悬浮入口、锁屏或系统停止投屏后结束；下次使用时再确认即可。"
                 }
-                primaryButton.text = if (complete) "完成" else "打开无障碍设置"
+                primaryButton.text = if (complete) "完成" else "允许屏幕捕获"
             }
         }
     }
@@ -196,7 +194,7 @@ class OnboardingActivity : AppCompatActivity() {
             STEP_OVERLAY -> startActivity(
                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
             )
-            STEP_ACCESSIBILITY -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            STEP_CAPTURE -> startActivity(CapturePermissionActivity.createOnboardingIntent(this))
         }
     }
 
@@ -207,14 +205,14 @@ class OnboardingActivity : AppCompatActivity() {
     private fun firstIncompleteStep(): Int = when {
         !isStepComplete(STEP_MODEL) -> STEP_MODEL
         !isStepComplete(STEP_OVERLAY) -> STEP_OVERLAY
-        !isStepComplete(STEP_ACCESSIBILITY) -> STEP_ACCESSIBILITY
+        !isStepComplete(STEP_CAPTURE) -> STEP_CAPTURE
         else -> STEP_DONE
     }
 
     private fun isStepComplete(step: Int): Boolean = when (step) {
         STEP_MODEL -> preferences.isProviderConfigured()
         STEP_OVERLAY -> Settings.canDrawOverlays(this)
-        STEP_ACCESSIBILITY -> ScreenAskAccessibilityService.isEnabledInSettings(this)
+        STEP_CAPTURE -> ScreenCaptureGateway.isCaptureSessionActive()
         else -> true
     }
 
@@ -226,7 +224,7 @@ class OnboardingActivity : AppCompatActivity() {
     companion object {
         private const val STEP_MODEL = 0
         private const val STEP_OVERLAY = 1
-        private const val STEP_ACCESSIBILITY = 2
+        private const val STEP_CAPTURE = 2
         private const val STEP_DONE = 3
     }
 }

@@ -9,7 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.screenask.assistant.ai.AssistOperation
-import com.screenask.assistant.capture.ScreenAskAccessibilityService
+import com.screenask.assistant.capture.CaptureHandle
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.data.LastOcrStore
@@ -92,48 +92,7 @@ object OverlayAssistCoordinator {
         updateState(AssistUiState.Capturing())
         logPerf(job, "capture flow started operation=$operation")
 
-        val preferences = AppPreferences(appContext)
-        val targetPackageName = ScreenAskAccessibilityService.active()
-            ?.findBestTargetPackageName(appContext.packageName)
-        if (preferences.isPackageBlocked(targetPackageName)) {
-            reportError(context, job, "已阻止从敏感应用读取或发送屏幕内容：$targetPackageName")
-            return
-        }
-        if (
-            captureScope == CaptureScope.FULL_SCREEN &&
-            preferences.getModelInputModeForOperation(operation) == ModelInputMode.SMART_FAST
-        ) {
-            val fastStartedAtMs = SystemClock.elapsedRealtime()
-            val textResult = ScreenAskAccessibilityService.active()
-                ?.extractBestWindowText(appContext.packageName, operation, userPrompt)
-            if (textResult?.isSuccess == true && isCurrent(job)) {
-                val accessible = textResult.getOrThrow()
-                logPerf(
-                    job,
-                    "smart fast accepted nodes=${accessible.nodes} textLength=${accessible.text.length} " +
-                        "in ${SystemClock.elapsedRealtime() - fastStartedAtMs}ms"
-                )
-                submitContext(
-                    appContext,
-                    job,
-                    operation,
-                    userPrompt,
-                    ScreenContext(
-                        rawText = accessible.text,
-                        scene = "accessible_text",
-                        source = ScreenContext.Source.ACCESSIBILITY_TEXT,
-                        packageName = accessible.packageName
-                    )
-                )
-                return
-            }
-            logPerf(
-                job,
-                "smart fast fallback reason=${textResult?.exceptionOrNull()?.message ?: "service unavailable"}"
-            )
-        }
-
-        ScreenCaptureGateway.capture(
+        job.captureHandle = ScreenCaptureGateway.capture(
             context = appContext,
             beforeFullScreenCapture = beforeFullScreenCapture
         ) { captureResult ->
@@ -606,9 +565,11 @@ object OverlayAssistCoordinator {
         @Volatile var workerFuture: Future<*>? = null
         @Volatile var imageFuture: Future<*>? = null
         @Volatile var call: AssistCallHandle? = null
+        @Volatile var captureHandle: CaptureHandle? = null
 
         fun cancel() {
             if (!cancelled.compareAndSet(false, true)) return
+            captureHandle?.cancel()
             call?.cancel()
             workerFuture?.cancel(true)
             imageFuture?.cancel(true)

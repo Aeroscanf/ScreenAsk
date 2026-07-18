@@ -37,6 +37,7 @@ class ScreenCaptureService : Service() {
     private val stateLock = Any()
     private var keepSessionAlive = false
     private var pendingPersistentCapture = false
+    private var pendingRequestId: Long? = null
     private var latestBitmap: Bitmap? = null
     private var latestBitmapUpdatedAt = 0L
     private var latestBitmapTimestampNanos = 0L
@@ -50,7 +51,7 @@ class ScreenCaptureService : Service() {
         return when (intent?.action) {
             ACTION_CAPTURE -> {
                 if (hasPersistentSession()) {
-                    requestPersistentCapture()
+                    requestPersistentCapture(intent.requestIdOrNull())
                     START_STICKY
                 } else {
                     startOneShotCapture(intent)
@@ -61,13 +62,19 @@ class ScreenCaptureService : Service() {
             ACTION_REQUEST_CAPTURE -> {
                 if (!hasPersistentSession()) {
                     CaptureResultBus.dispatch(
+                        intent.requestIdOrNull(),
                         Result.failure(IllegalStateException("Screen capture authorization is not active."))
                     )
                     START_NOT_STICKY
                 } else {
-                    requestPersistentCapture()
+                    requestPersistentCapture(intent.requestIdOrNull())
                     START_STICKY
                 }
+            }
+
+            ACTION_CANCEL_CAPTURE -> {
+                cancelPersistentCapture(intent.requestIdOrNull())
+                START_STICKY
             }
 
             ACTION_STOP_SESSION -> {
@@ -85,15 +92,18 @@ class ScreenCaptureService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         releaseCaptureResources(stopService = false)
+        CaptureResultBus.failAll(IllegalStateException("Screen capture service stopped."))
     }
 
     private fun startOneShotCapture(intent: Intent): Int {
         try {
             val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
             val resultData = intent.parcelableIntent(EXTRA_RESULT_DATA)
+            val requestId = intent.requestIdOrNull()
 
             if (resultCode == Int.MIN_VALUE || resultData == null) {
                 CaptureResultBus.dispatch(
+                    requestId,
                     Result.failure(IllegalStateException("Screen capture permission result is missing."))
                 )
                 stopCaptureSession()
@@ -103,13 +113,14 @@ class ScreenCaptureService : Service() {
             synchronized(stateLock) {
                 keepSessionAlive = false
                 pendingPersistentCapture = false
+                pendingRequestId = requestId
                 pendingCaptureRequestedAtNanos = 0L
                 pendingCaptureRequestedAtElapsedMs = 0L
             }
             startAsForeground()
             startCapture(resultCode, resultData)
         } catch (error: Exception) {
-            CaptureResultBus.dispatch(Result.failure(error))
+            CaptureResultBus.dispatch(intent.requestIdOrNull(), Result.failure(error))
             stopCaptureSession()
         }
         return START_NOT_STICKY
@@ -119,9 +130,11 @@ class ScreenCaptureService : Service() {
         try {
             val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
             val resultData = intent.parcelableIntent(EXTRA_RESULT_DATA)
+            val requestId = intent.requestIdOrNull()
 
             if (resultCode == Int.MIN_VALUE || resultData == null) {
                 CaptureResultBus.dispatch(
+                    requestId,
                     Result.failure(IllegalStateException("Screen capture permission result is missing."))
                 )
                 stopCaptureSession()
@@ -129,9 +142,11 @@ class ScreenCaptureService : Service() {
             }
 
             releaseCaptureResources(stopService = false)
+            CaptureSessionBus.update(CaptureSessionState.STARTING)
             synchronized(stateLock) {
                 keepSessionAlive = true
                 pendingPersistentCapture = intent.getBooleanExtra(EXTRA_CAPTURE_IMMEDIATELY, false)
+                pendingRequestId = if (pendingPersistentCapture) requestId else null
                 pendingCaptureRequestedAtNanos =
                     if (pendingPersistentCapture) System.nanoTime() else 0L
                 pendingCaptureRequestedAtElapsedMs =
@@ -140,8 +155,8 @@ class ScreenCaptureService : Service() {
             startAsForeground()
             startCapture(resultCode, resultData)
         } catch (error: Exception) {
-            CaptureResultBus.dispatch(Result.failure(error))
-            stopCaptureSession()
+            CaptureResultBus.dispatch(intent.requestIdOrNull(), Result.failure(error))
+            stopCaptureSession(CaptureSessionState.ERROR)
         }
         return START_STICKY
     }
@@ -159,7 +174,7 @@ class ScreenCaptureService : Service() {
         }
 
         val notification: Notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setSmallIcon(com.screenask.assistant.R.drawable.ic_screenask_mark)
             .setContentTitle("屏问")
             .setContentText(
                 if (synchronized(stateLock) { keepSessionAlive }) {
@@ -198,32 +213,22 @@ class ScreenCaptureService : Service() {
         val handler = Handler(handlerThread!!.looper)
         captureHandler = handler
 
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-
         projectionCallback = object : MediaProjection.Callback() {
             override fun onStop() {
                 if (ignoreProjectionStop) {
                     return
                 }
                 CaptureResultBus.dispatch(
+                    takePendingRequestId(),
                     Result.failure(IllegalStateException("Screen capture session ended."))
                 )
-                stopCaptureSession()
+                stopCaptureSession(CaptureSessionState.STOPPED_BY_SYSTEM)
             }
         }.also { callback ->
             projection?.registerCallback(callback, handler)
         }
 
-        imageReader?.setOnImageAvailableListener({ reader ->
-            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-            try {
-                handleImageAvailable(image)
-            } catch (error: Exception) {
-                handleCaptureError(error)
-            } finally {
-                image.close()
-            }
-        }, handler)
+        imageReader = createImageReader(width, height, handler)
 
         virtualDisplay = projection?.createVirtualDisplay(
             "ScreenAskCapture",
@@ -237,6 +242,9 @@ class ScreenCaptureService : Service() {
         )
 
         markPersistentSessionActive(isPersistent = keepSessionAlive)
+        if (keepSessionAlive) {
+            CaptureSessionBus.update(CaptureSessionState.ACTIVE)
+        }
 
         handler.postDelayed({
             if (projection == null) {
@@ -253,9 +261,10 @@ class ScreenCaptureService : Service() {
 
             if (shouldTimeout) {
                 CaptureResultBus.dispatch(
+                    takePendingRequestId(),
                     Result.failure(IllegalStateException("Timed out while capturing the screen."))
                 )
-                stopCaptureSession()
+                stopCaptureSession(CaptureSessionState.ERROR)
             }
         }, 8000L)
     }
@@ -265,7 +274,7 @@ class ScreenCaptureService : Service() {
         if (!persistentSession) {
             val bitmap = image.toBitmap()
             val result = validateOneShotCapture(bitmap)
-            CaptureResultBus.dispatch(result)
+            CaptureResultBus.dispatch(takePendingRequestId(), result)
             stopCaptureSession()
             return
         }
@@ -296,6 +305,7 @@ class ScreenCaptureService : Service() {
         val oldBitmap: Bitmap?
         val requestTimestampNanos: Long
         val requestTimestampElapsedMs: Long
+        var dispatchRequestId: Long? = null
 
         synchronized(stateLock) {
             requestTimestampNanos = pendingCaptureRequestedAtNanos
@@ -313,6 +323,8 @@ class ScreenCaptureService : Service() {
                     !analysis.isProbablyLowQualityCapture
                 ) {
                     pendingPersistentCapture = false
+                    dispatchRequestId = pendingRequestId
+                    pendingRequestId = null
                     pendingCaptureRequestedAtNanos = 0L
                     pendingCaptureRequestedAtElapsedMs = 0L
                     bitmap.safeCopy()
@@ -333,31 +345,33 @@ class ScreenCaptureService : Service() {
                 PERF_TAG,
                 "persistent capture delivered from fresh frame in ${latencyMs}ms"
             )
-            CaptureResultBus.dispatch(Result.success(it))
+            CaptureResultBus.dispatch(dispatchRequestId, Result.success(it))
         }
     }
 
-    private fun requestPersistentCapture() {
+    private fun requestPersistentCapture(requestId: Long?) {
         val requestTimestampNanos = System.nanoTime()
         val requestTimestampElapsedMs = SystemClock.elapsedRealtime()
-        Log.d(PERF_TAG, "persistent capture requested")
+        Log.d(PERF_TAG, "persistent capture requested request=$requestId")
         synchronized(stateLock) {
             latestBitmap?.recycle()
             latestBitmap = null
             latestBitmapUpdatedAt = 0L
             latestBitmapTimestampNanos = 0L
             pendingPersistentCapture = true
+            pendingRequestId = requestId
             pendingCaptureRequestedAtNanos = requestTimestampNanos
             pendingCaptureRequestedAtElapsedMs = requestTimestampElapsedMs
         }
 
         captureHandler?.post {
+            refreshCaptureSurfaceIfNeeded()
             tryCaptureBufferedFrame()
         }
 
         captureHandler?.postDelayed({
             var requestStartedAtMs = 0L
-            val fallbackResult: Result<Bitmap>? = synchronized(stateLock) {
+            val fallbackResult: Pair<Long?, Result<Bitmap>>? = synchronized(stateLock) {
                 if (!pendingPersistentCapture) {
                     null
                 } else {
@@ -366,71 +380,78 @@ class ScreenCaptureService : Service() {
                     if (bitmap == null) {
                         null
                     } else {
+                        val requestIdForFallback = pendingRequestId
                         val age = SystemClock.elapsedRealtime() - latestBitmapUpdatedAt
                         val isFreshFrame = latestBitmapTimestampNanos >= pendingCaptureRequestedAtNanos
                         val analysis = CapturedFrameInspector.inspect(bitmap)
                         logFrameAnalysis("persistent_fallback", bitmap, analysis)
                         if (age > PERSISTENT_CAPTURE_CACHE_MAX_AGE_MS) {
                             pendingPersistentCapture = false
+                            pendingRequestId = null
                             pendingCaptureRequestedAtNanos = 0L
                             pendingCaptureRequestedAtElapsedMs = 0L
-                            Result.failure(
+                            requestIdForFallback to Result.failure(
                                 IllegalStateException("Timed out while capturing the screen.")
                             )
                         } else if (!isFreshFrame) {
                             pendingPersistentCapture = false
+                            pendingRequestId = null
                             pendingCaptureRequestedAtNanos = 0L
                             pendingCaptureRequestedAtElapsedMs = 0L
-                            Result.failure(
+                            requestIdForFallback to Result.failure(
                                 IllegalStateException(FRESH_FRAME_MESSAGE)
                             )
                         } else if (analysis.isProbablyProtectedContent) {
                             pendingPersistentCapture = false
+                            pendingRequestId = null
                             pendingCaptureRequestedAtNanos = 0L
                             pendingCaptureRequestedAtElapsedMs = 0L
-                            Result.failure(
+                            requestIdForFallback to Result.failure(
                                 IllegalStateException(PROTECTED_CONTENT_MESSAGE)
                             )
                         } else if (analysis.isProbablyBlankFrame) {
                             pendingPersistentCapture = false
+                            pendingRequestId = null
                             pendingCaptureRequestedAtNanos = 0L
                             pendingCaptureRequestedAtElapsedMs = 0L
-                            Result.failure(
+                            requestIdForFallback to Result.failure(
                                 IllegalStateException(BLANK_FRAME_MESSAGE)
                             )
                         } else if (analysis.isProbablyLowQualityCapture) {
                             pendingPersistentCapture = false
+                            pendingRequestId = null
                             pendingCaptureRequestedAtNanos = 0L
                             pendingCaptureRequestedAtElapsedMs = 0L
-                            Result.failure(
+                            requestIdForFallback to Result.failure(
                                 IllegalStateException(BLURRY_FRAME_MESSAGE)
                             )
                         } else {
                             pendingPersistentCapture = false
+                            pendingRequestId = null
                             pendingCaptureRequestedAtNanos = 0L
                             pendingCaptureRequestedAtElapsedMs = 0L
-                            Result.success(bitmap.safeCopy())
+                            requestIdForFallback to Result.success(bitmap.safeCopy())
                         }
                     }
                 }
             }
 
-            fallbackResult?.let {
+            fallbackResult?.let { (requestIdForFallback, result) ->
                 val latencyMs =
                     if (requestStartedAtMs > 0L) {
                         SystemClock.elapsedRealtime() - requestStartedAtMs
                     } else {
                         -1L
                     }
-                if (it.isSuccess) {
+                if (result.isSuccess) {
                     Log.d(PERF_TAG, "persistent capture delivered from fallback in ${latencyMs}ms")
                 } else {
                     Log.w(
                         PERF_TAG,
-                        "persistent capture fallback failed in ${latencyMs}ms: ${it.exceptionOrNull()?.message}"
+                        "persistent capture fallback failed in ${latencyMs}ms: ${result.exceptionOrNull()?.message}"
                     )
                 }
-                CaptureResultBus.dispatch(it)
+                CaptureResultBus.dispatch(requestIdForFallback, result)
             }
         }, REQUEST_FALLBACK_DELAY_MS)
     }
@@ -450,33 +471,50 @@ class ScreenCaptureService : Service() {
     private fun handleCaptureError(error: Exception) {
         val persistentSession = synchronized(stateLock) { keepSessionAlive }
         if (!persistentSession) {
-            CaptureResultBus.dispatch(Result.failure(error))
+            CaptureResultBus.dispatch(takePendingRequestId(), Result.failure(error))
             stopCaptureSession()
             return
         }
 
-        val shouldDispatch = synchronized(stateLock) {
+        val requestId = synchronized(stateLock) {
             if (pendingPersistentCapture) {
                 pendingPersistentCapture = false
+                val pendingId = pendingRequestId
+                pendingRequestId = null
                 pendingCaptureRequestedAtNanos = 0L
                 pendingCaptureRequestedAtElapsedMs = 0L
-                true
+                pendingId
             } else {
-                false
+                null
             }
         }
 
-        if (shouldDispatch) {
+        if (requestId != null) {
             Log.w(PERF_TAG, "persistent capture failed: ${error.message}", error)
-            CaptureResultBus.dispatch(Result.failure(error))
+            CaptureResultBus.dispatch(requestId, Result.failure(error))
         }
     }
 
-    private fun stopCaptureSession() {
-        releaseCaptureResources(stopService = true)
+    private fun cancelPersistentCapture(requestId: Long?) {
+        if (requestId == null) return
+        synchronized(stateLock) {
+            if (pendingPersistentCapture && pendingRequestId == requestId) {
+                pendingPersistentCapture = false
+                pendingRequestId = null
+                pendingCaptureRequestedAtNanos = 0L
+                pendingCaptureRequestedAtElapsedMs = 0L
+            }
+        }
     }
 
-    private fun releaseCaptureResources(stopService: Boolean) {
+    private fun stopCaptureSession(state: CaptureSessionState = CaptureSessionState.INACTIVE) {
+        releaseCaptureResources(stopService = true, terminalState = state)
+    }
+
+    private fun releaseCaptureResources(
+        stopService: Boolean,
+        terminalState: CaptureSessionState = CaptureSessionState.INACTIVE
+    ) {
         try {
             projectionCallback?.let { projection?.unregisterCallback(it) }
         } catch (_: Exception) {
@@ -495,18 +533,28 @@ class ScreenCaptureService : Service() {
         handlerThread?.quitSafely()
         handlerThread = null
 
-        synchronized(stateLock) {
+        val pendingRequestIdToFail = synchronized(stateLock) {
+            val pendingId = pendingRequestId
             keepSessionAlive = false
             pendingPersistentCapture = false
+            pendingRequestId = null
             latestBitmap?.recycle()
             latestBitmap = null
             latestBitmapUpdatedAt = 0L
             latestBitmapTimestampNanos = 0L
             pendingCaptureRequestedAtNanos = 0L
             pendingCaptureRequestedAtElapsedMs = 0L
+            pendingId
         }
 
+        pendingRequestIdToFail?.let { requestId ->
+            CaptureResultBus.dispatch(
+                requestId,
+                Result.failure(IllegalStateException("Screen capture session stopped."))
+            )
+        }
         markPersistentSessionActive(isPersistent = false)
+        CaptureSessionBus.update(terminalState)
         stopForeground(STOP_FOREGROUND_REMOVE)
 
         if (stopService) {
@@ -516,6 +564,47 @@ class ScreenCaptureService : Service() {
 
     private fun Bitmap.safeCopy(): Bitmap {
         return copy(config ?: Bitmap.Config.ARGB_8888, false)
+    }
+
+    private fun takePendingRequestId(): Long? = synchronized(stateLock) {
+        val requestId = pendingRequestId
+        pendingRequestId = null
+        requestId
+    }
+
+    private fun createImageReader(width: Int, height: Int, handler: Handler): ImageReader {
+        return ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2).also { reader ->
+            reader.setOnImageAvailableListener({ source ->
+                val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    handleImageAvailable(image)
+                } catch (error: Exception) {
+                    handleCaptureError(error)
+                } finally {
+                    image.close()
+                }
+            }, handler)
+        }
+    }
+
+    private fun refreshCaptureSurfaceIfNeeded() {
+        val display = virtualDisplay ?: return
+        val handler = captureHandler ?: return
+        val currentReader = imageReader ?: return
+        val metrics = resolveCaptureMetrics()
+        if (
+            currentReader.width == metrics.width &&
+            currentReader.height == metrics.height
+        ) {
+            return
+        }
+
+        Log.d(PERF_TAG, "capture resize size=${metrics.width}x${metrics.height} density=${metrics.densityDpi}")
+        val replacement = createImageReader(metrics.width, metrics.height, handler)
+        display.resize(metrics.width, metrics.height, metrics.densityDpi)
+        display.surface = replacement.surface
+        imageReader = replacement
+        currentReader.close()
     }
 
     private fun validateOneShotCapture(bitmap: Bitmap): Result<Bitmap> {
@@ -611,6 +700,9 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    private fun Intent.requestIdOrNull(): Long? =
+        getLongExtra(EXTRA_REQUEST_ID, NO_REQUEST_ID).takeIf { it != NO_REQUEST_ID }
+
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "screenask_capture"
         private const val NOTIFICATION_ID = 1001
@@ -630,10 +722,13 @@ class ScreenCaptureService : Service() {
         const val ACTION_CAPTURE = "com.screenask.assistant.capture.ACTION_CAPTURE"
         const val ACTION_START_SESSION = "com.screenask.assistant.capture.ACTION_START_SESSION"
         const val ACTION_REQUEST_CAPTURE = "com.screenask.assistant.capture.ACTION_REQUEST_CAPTURE"
+        const val ACTION_CANCEL_CAPTURE = "com.screenask.assistant.capture.ACTION_CANCEL_CAPTURE"
         const val ACTION_STOP_SESSION = "com.screenask.assistant.capture.ACTION_STOP_SESSION"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_CAPTURE_IMMEDIATELY = "extra_capture_immediately"
+        const val EXTRA_REQUEST_ID = "extra_request_id"
+        private const val NO_REQUEST_ID = -1L
 
         @Volatile
         private var persistentSessionActive = false
@@ -644,22 +739,33 @@ class ScreenCaptureService : Service() {
             context: Context,
             resultCode: Int,
             resultData: Intent,
-            captureImmediately: Boolean = true
+            captureImmediately: Boolean = true,
+            requestId: Long? = null
         ) {
             val intent = Intent(context, ScreenCaptureService::class.java).apply {
                 action = ACTION_START_SESSION
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, resultData)
                 putExtra(EXTRA_CAPTURE_IMMEDIATELY, captureImmediately)
+                requestId?.let { putExtra(EXTRA_REQUEST_ID, it) }
             }
             ContextCompat.startForegroundService(context, intent)
         }
 
-        fun requestPersistentCapture(context: Context) {
+        fun requestPersistentCapture(context: Context, requestId: Long) {
             val intent = Intent(context, ScreenCaptureService::class.java).apply {
                 action = ACTION_REQUEST_CAPTURE
+                putExtra(EXTRA_REQUEST_ID, requestId)
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun cancelPersistentCapture(context: Context, requestId: Long) {
+            val intent = Intent(context, ScreenCaptureService::class.java).apply {
+                action = ACTION_CANCEL_CAPTURE
+                putExtra(EXTRA_REQUEST_ID, requestId)
+            }
+            context.startService(intent)
         }
 
         fun stopPersistentSession(context: Context) {

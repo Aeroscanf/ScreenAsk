@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="colorPrimary">#10A37F</color>
-    <color name="colorPrimaryDark">#6FE0C1</color>
-    <color name="colorAccent">#10A37F</color>
+    <color name="colorPrimary">#F5F5F5</color>
+    <color name="colorPrimaryDark">#FFFFFF</color>
+    <color name="colorAccent">#F5F5F5</color>
+    <color name="colorIconBackground">#171717</color>
     <color name="colorBackground">#212121</color>
     <color name="colorSurface">#2F2F2F</color>
     <color name="colorTextPrimary">#ECECEC</color>

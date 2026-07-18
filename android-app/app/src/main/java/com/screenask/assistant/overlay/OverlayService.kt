@@ -9,6 +9,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -24,11 +25,13 @@ import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
@@ -39,10 +42,9 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.screenask.assistant.R
 import com.screenask.assistant.ai.AssistOperation
+import com.screenask.assistant.capture.CapturePermissionActivity
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.capture.ScreenCaptureService
-import com.screenask.assistant.capture.ScreenAskAccessibilityService
-import com.screenask.assistant.capture.CaptureAvailability
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.network.ScreenAskApiClient
 import com.screenask.assistant.ui.ScreenAskUi
@@ -203,7 +205,7 @@ class OverlayService : Service() {
             )
         }
         val notification: Notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_screenask_mark)
             .setContentTitle("屏问悬浮窗")
             .setContentText("悬浮窗运行中")
             .setContentIntent(createFallbackPendingIntent())
@@ -255,6 +257,7 @@ class OverlayService : Service() {
             x = (metrics.widthPixels - bubbleSize - margin).coerceAtLeast(margin)
             y = defaultBubbleY(metrics.heightPixels, bubbleSize)
         }
+        applySavedBubblePosition(bubbleParams!!)
 
         panelParams = WindowManager.LayoutParams(
             panelWidth,
@@ -295,66 +298,52 @@ class OverlayService : Service() {
     private fun createBubbleView(): View {
         val dp = resources.displayMetrics.density
         val size = (52 * dp).toInt()
-        val bubble = FrameLayout(this).apply {
-            contentDescription = "屏问悬浮球"
-        }
-        val button = Button(this).apply {
-            text = "问"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ScreenAskUi.FloatingText)
-            minWidth = 0
-            minimumWidth = size
-            minimumHeight = size
-            setPadding(0, 0, 0, 0)
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        return ImageView(this).apply {
+            contentDescription = "屏问"
+            setImageResource(R.drawable.ic_screenask_mark)
+            imageTintList = ColorStateList.valueOf(ScreenAskUi.FloatingMark)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding((13 * dp).toInt(), (13 * dp).toInt(), (13 * dp).toInt(), (13 * dp).toInt())
             background = ScreenAskUi.background(
                 this@OverlayService,
-                ScreenAskUi.Floating,
+                ScreenAskUi.FloatingSurface,
                 999,
-                ScreenAskUi.Surface,
+                ScreenAskUi.FloatingBorder,
                 1,
                 GradientDrawable.OVAL
             )
             elevation = 8 * dp
-        }
-        bubble.addView(button, FrameLayout.LayoutParams(size, size))
-        bubble.addView(View(this).apply {
-            background = ScreenAskUi.background(
-                this@OverlayService,
-                ScreenAskUi.Primary,
-                999,
-                ScreenAskUi.Surface,
-                2,
-                GradientDrawable.OVAL
-            )
-        }, FrameLayout.LayoutParams((12 * dp).toInt(), (12 * dp).toInt(), Gravity.BOTTOM or Gravity.END).apply {
-            rightMargin = (1 * dp).toInt()
-            bottomMargin = (1 * dp).toInt()
-        })
-        bubble.setOnClickListener { togglePanel() }
-        bubble.setOnTouchListener(object : View.OnTouchListener {
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { togglePanel() }
+            setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
             private var initialTouchX = 0f
             private var initialTouchY = 0f
             private var moved = false
+            private var pointerId = MotionEvent.INVALID_POINTER_ID
 
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 val params = bubbleParams ?: return false
-                when (event.action) {
+                when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         initialX = params.x
                         initialY = params.y
                         initialTouchX = event.rawX
                         initialTouchY = event.rawY
                         moved = false
+                        pointerId = event.getPointerId(0)
                         return true
                     }
 
                     MotionEvent.ACTION_MOVE -> {
-                        val dx = (event.rawX - initialTouchX).toInt()
-                        val dy = (event.rawY - initialTouchY).toInt()
-                        if (kotlin.math.abs(dx) > 6 || kotlin.math.abs(dy) > 6) moved = true
+                        val pointerIndex = event.findPointerIndex(pointerId)
+                        if (pointerIndex < 0) return true
+                        val dx = (event.getRawX(pointerIndex) - initialTouchX).toInt()
+                        val dy = (event.getRawY(pointerIndex) - initialTouchY).toInt()
+                        if (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop) moved = true
                         params.x = initialX + dx
                         params.y = initialY + dy
                         clampBubbleToSafeArea(params)
@@ -368,13 +357,21 @@ class OverlayService : Service() {
 
                     MotionEvent.ACTION_UP -> {
                         if (!moved) v.performClick()
+                        else snapAndPersistBubble(params)
+                        pointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+
+                    MotionEvent.ACTION_CANCEL -> {
+                        if (moved) snapAndPersistBubble(params)
+                        pointerId = MotionEvent.INVALID_POINTER_ID
                         return true
                     }
                 }
                 return false
             }
         })
-        return bubble
+        }
     }
     private fun createPanelView(): View {
         val dp = resources.displayMetrics.density
@@ -787,20 +784,16 @@ class OverlayService : Service() {
             }
             Log.d(PERF_TAG, "config ok operation=$operation model=${status.model.orEmpty()}")
 
-            when (ScreenAskAccessibilityService.availability(this)) {
-                CaptureAvailability.CONNECTED -> Unit
-                CaptureAvailability.ENABLED_CONNECTING ->
-                    setPanelStatus("无障碍服务正在自动连接...", ScreenAskUi.Tone.Working)
-                CaptureAvailability.DISABLED -> {
-                autoExpandWhenResultReady = true
-                showResult(
-                    "出错了",
-                    "无障碍截图服务未开启",
-                    "请到系统“无障碍”设置中开启“屏问”。开启后回到目标页面，再点击 Ask 或翻译。"
+            if (!ScreenCaptureGateway.isCaptureSessionActive()) {
+                setPanelStatus("需要允许屏幕捕获...", ScreenAskUi.Tone.Warning)
+                startActivity(
+                    CapturePermissionActivity.createOperationIntent(
+                        context = this,
+                        operation = operation,
+                        prompt = resolvedPrompt
+                    )
                 )
-                setPanelStatus("需要开启无障碍截图服务", ScreenAskUi.Tone.Warning)
                 return
-                }
             }
 
             OverlayAssistCoordinator.startCaptureFlow(
@@ -1165,6 +1158,37 @@ class OverlayService : Service() {
         val maxY = (metrics.heightPixels - params.height - safeBottomMargin()).coerceAtLeast(minY)
         params.x = params.x.coerceIn(minX, maxX)
         params.y = params.y.coerceIn(minY, maxY)
+    }
+
+    private fun applySavedBubblePosition(params: WindowManager.LayoutParams) {
+        val onRight = preferences.getOverlayBubbleOnRight() ?: return
+        val fraction = preferences.getOverlayBubbleVerticalFraction() ?: return
+        val metrics = resources.displayMetrics
+        val minX = safeHorizontalMargin()
+        val maxX = (metrics.widthPixels - params.width - minX).coerceAtLeast(minX)
+        val minY = safeTopMargin()
+        val maxY = (metrics.heightPixels - params.height - safeBottomMargin()).coerceAtLeast(minY)
+        params.x = if (onRight) maxX else minX
+        params.y = (minY + ((maxY - minY) * fraction)).toInt()
+        clampBubbleToSafeArea(params)
+    }
+
+    private fun snapAndPersistBubble(params: WindowManager.LayoutParams) {
+        val bubble = bubbleView ?: return
+        val metrics = resources.displayMetrics
+        val minX = safeHorizontalMargin()
+        val maxX = (metrics.widthPixels - params.width - minX).coerceAtLeast(minX)
+        val onRight = params.x + params.width / 2 >= metrics.widthPixels / 2
+        params.x = if (onRight) maxX else minX
+        clampBubbleToSafeArea(params)
+        runCatching { windowManager.updateViewLayout(bubble, params) }
+
+        val minY = safeTopMargin()
+        val maxY = (metrics.heightPixels - params.height - safeBottomMargin()).coerceAtLeast(minY)
+        val fraction = if (maxY == minY) 0f else (params.y - minY).toFloat() / (maxY - minY)
+        preferences.saveOverlayBubblePosition(onRight, fraction)
+        panelManuallyMoved = false
+        if (panelView?.visibility == View.VISIBLE) repositionPanelForVisibility()
     }
 
     private fun defaultBubbleY(screenHeight: Int, bubbleSize: Int): Int {

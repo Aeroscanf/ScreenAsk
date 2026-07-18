@@ -39,9 +39,9 @@ object ScreenAskUi {
         ink = Color.parseColor("#0D0D0D"),
         muted = Color.parseColor("#6B6B6B"),
         subtle = Color.parseColor("#8E8E8E"),
-        primary = Color.parseColor("#10A37F"),
-        primaryDark = Color.parseColor("#0B8265"),
-        primarySoft = Color.parseColor("#DDF6EF"),
+        primary = Color.parseColor("#171717"),
+        primaryDark = Color.parseColor("#050505"),
+        primarySoft = Color.parseColor("#E9E9E9"),
         accent = Color.parseColor("#0B57D0"),
         page = Color.parseColor("#F7F7F8"),
         surface = Color.WHITE,
@@ -51,17 +51,17 @@ object ScreenAskUi {
         dangerSoft = Color.parseColor("#FDECEC"),
         warning = Color.parseColor("#9A6700"),
         warningSoft = Color.parseColor("#FFF4D6"),
-        success = Color.parseColor("#087B5B"),
-        successSoft = Color.parseColor("#DDF6EF")
+        success = Color.parseColor("#0B57D0"),
+        successSoft = Color.parseColor("#E8F0FE")
     )
 
     private val dark = Palette(
         ink = Color.parseColor("#ECECEC"),
         muted = Color.parseColor("#B4B4B4"),
         subtle = Color.parseColor("#929292"),
-        primary = Color.parseColor("#10A37F"),
-        primaryDark = Color.parseColor("#6FE0C1"),
-        primarySoft = Color.parseColor("#173F36"),
+        primary = Color.parseColor("#F5F5F5"),
+        primaryDark = Color.parseColor("#FFFFFF"),
+        primarySoft = Color.parseColor("#3A3A3A"),
         accent = Color.parseColor("#8AB4F8"),
         page = Color.parseColor("#212121"),
         surface = Color.parseColor("#2F2F2F"),
@@ -71,8 +71,8 @@ object ScreenAskUi {
         dangerSoft = Color.parseColor("#4A2927"),
         warning = Color.parseColor("#F4D06F"),
         warningSoft = Color.parseColor("#4A3A1C"),
-        success = Color.parseColor("#72E0B8"),
-        successSoft = Color.parseColor("#173F36")
+        success = Color.parseColor("#A8C7FA"),
+        successSoft = Color.parseColor("#24324A")
     )
 
     @Volatile
@@ -103,8 +103,10 @@ object ScreenAskUi {
     val WarningSoft: Int get() = palette.warningSoft
     val Success: Int get() = palette.success
     val SuccessSoft: Int get() = palette.successSoft
-    val Floating: Int get() = if (darkMode) Color.parseColor("#ECECEC") else Color.parseColor("#1F1F1F")
-    val FloatingText: Int get() = if (darkMode) Color.parseColor("#1F1F1F") else Color.WHITE
+    val OnPrimary: Int get() = if (darkMode) Color.parseColor("#171717") else Color.WHITE
+    val FloatingSurface: Int get() = if (darkMode) Color.parseColor("#1F1F1F") else Color.WHITE
+    val FloatingMark: Int get() = if (darkMode) Color.parseColor("#F5F5F5") else Color.parseColor("#111111")
+    val FloatingBorder: Int get() = if (darkMode) Color.parseColor("#3A3A3A") else Color.parseColor("#DADADA")
 
     enum class ButtonStyle { Primary, Secondary, Quiet, Danger }
 
@@ -195,7 +197,7 @@ object ScreenAskUi {
 
     fun applyButtonStyle(button: Button, style: ButtonStyle) {
         val (bg, fg, stroke) = when (style) {
-            ButtonStyle.Primary -> Triple(Primary, Color.WHITE, null)
+            ButtonStyle.Primary -> Triple(Primary, OnPrimary, null)
             ButtonStyle.Secondary -> Triple(SurfaceSoft, Ink, Border)
             ButtonStyle.Quiet -> Triple(Color.TRANSPARENT, Muted, null)
             ButtonStyle.Danger -> Triple(DangerSoft, Danger, null)

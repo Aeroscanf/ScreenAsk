@@ -13,7 +13,7 @@ class ProviderProfileSupportTest {
             LegacyProviderConfig(
                 baseUrl = "https://example.com/v1/",
                 model = "qwen-plus",
-                inputMode = ModelInputMode.SMART_FAST,
+                inputMode = ModelInputMode.AUTO,
                 lastValidatedAt = "2026-07-18 12:00:00",
                 encryptedApiKey = "ciphertext"
             )
@@ -23,7 +23,7 @@ class ProviderProfileSupportTest {
         assertEquals("default", migrated.profile.id)
         assertEquals("默认配置", migrated.profile.label)
         assertEquals("https://example.com/v1", migrated.profile.baseUrl)
-        assertEquals(ModelInputMode.SMART_FAST, migrated.profile.inputMode)
+        assertEquals(ModelInputMode.AUTO, migrated.profile.inputMode)
         assertEquals("ciphertext", migrated.encryptedApiKey)
     }
 

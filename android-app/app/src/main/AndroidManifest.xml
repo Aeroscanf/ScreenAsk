@@ -34,6 +34,12 @@
             android:exported="false" />
 
         <activity
+            android:name=".capture.CapturePermissionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.ScreenAsk.Transparent" />
+
+        <activity
             android:name=".settings.SettingsActivity"
             android:exported="false" />
 
@@ -91,21 +97,9 @@
             android:foregroundServiceType="mediaProjection" />
 
         <service
-            android:name=".capture.ScreenAskAccessibilityService"
-            android:exported="true"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/screenask_accessibility_service" />
-        </service>
-
-        <service
             android:name=".overlay.ScreenAskTileService"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher"
+            android:icon="@drawable/ic_screenask_mark"
             android:label="屏问悬浮窗"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

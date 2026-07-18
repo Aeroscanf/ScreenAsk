@@ -8,7 +8,6 @@ object ModelCapabilityResolver {
         return when (inputMode) {
             ModelInputMode.TEXT_OCR -> false
             ModelInputMode.VISION -> true
-            ModelInputMode.SMART_FAST -> isKnownVisionModel(model)
             ModelInputMode.AUTO -> isKnownVisionModel(model)
         }
     }

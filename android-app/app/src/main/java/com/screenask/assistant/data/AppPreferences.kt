@@ -228,27 +228,35 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_QUICK_ACTION_ORDER, normalized.joinToString(",") { it.name }).apply()
     }
 
-    fun getBlockedPackageNames(): Set<String> = prefs
-        .getStringSet(KEY_CAPTURE_BLOCKED_PACKAGES, emptySet())
-        .orEmpty()
-        .map { it.trim().lowercase() }
-        .filter { it.isNotBlank() }
-        .toSet()
-
-    fun saveBlockedPackageNames(packages: Collection<String>) {
-        prefs.edit().putStringSet(
-            KEY_CAPTURE_BLOCKED_PACKAGES,
-            packages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
-        ).apply()
-    }
-
-    fun isPackageBlocked(packageName: String?): Boolean =
-        packageName?.trim()?.lowercase()?.let(getBlockedPackageNames()::contains) == true
-
     fun getOverlayDraftPrompt(): String = prefs.getString(KEY_OVERLAY_DRAFT_PROMPT, "") ?: ""
 
     fun saveOverlayDraftPrompt(value: String) {
         prefs.edit().putString(KEY_OVERLAY_DRAFT_PROMPT, value.trim()).apply()
+    }
+
+    fun getOverlayBubbleOnRight(): Boolean? =
+        if (prefs.contains(KEY_OVERLAY_BUBBLE_ON_RIGHT)) {
+            prefs.getBoolean(KEY_OVERLAY_BUBBLE_ON_RIGHT, true)
+        } else {
+            null
+        }
+
+    fun getOverlayBubbleVerticalFraction(): Float? =
+        if (prefs.contains(KEY_OVERLAY_BUBBLE_VERTICAL_FRACTION)) {
+            prefs.getFloat(KEY_OVERLAY_BUBBLE_VERTICAL_FRACTION, DEFAULT_OVERLAY_BUBBLE_VERTICAL_FRACTION)
+                .coerceIn(0f, 1f)
+        } else {
+            null
+        }
+
+    fun saveOverlayBubblePosition(onRight: Boolean, verticalFraction: Float) {
+        prefs.edit()
+            .putBoolean(KEY_OVERLAY_BUBBLE_ON_RIGHT, onRight)
+            .putFloat(
+                KEY_OVERLAY_BUBBLE_VERTICAL_FRACTION,
+                verticalFraction.coerceIn(0f, 1f)
+            )
+            .apply()
     }
 
     fun onboardingState(): OnboardingState = OnboardingState(
@@ -446,14 +454,16 @@ class AppPreferences(context: Context) {
         private const val KEY_ACTIVE_PROFILE_ID = "provider_active_profile_id_v1"
         private const val KEY_TRANSLATION_TARGET_LANGUAGE = "translation_target_language"
         private const val KEY_QUICK_ACTION_ORDER = "quick_action_order"
-        private const val KEY_CAPTURE_BLOCKED_PACKAGES = "capture_blocked_packages"
         private const val KEY_LAST_OCR_TEXT = "last_ocr_text"
         private const val KEY_LAST_OCR_SCENE = "last_ocr_scene"
         private const val KEY_OVERLAY_DRAFT_PROMPT = "overlay_draft_prompt"
+        private const val KEY_OVERLAY_BUBBLE_ON_RIGHT = "overlay_bubble_on_right"
+        private const val KEY_OVERLAY_BUBBLE_VERTICAL_FRACTION = "overlay_bubble_vertical_fraction"
         private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
         private const val KEY_ONBOARDING_COMPLETED_VERSION = "onboarding_completed_version"
         private const val KEY_ONBOARDING_SKIPPED_VERSION = "onboarding_skipped_version"
         private const val ONBOARDING_VERSION = 4
+        private const val DEFAULT_OVERLAY_BUBBLE_VERTICAL_FRACTION = 0.32f
 
         private const val FIELD_LABEL = "label"
         private const val FIELD_BASE_URL = "base_url"

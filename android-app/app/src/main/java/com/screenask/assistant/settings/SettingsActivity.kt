@@ -36,7 +36,6 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var modelInput: EditText
     private lateinit var profileNameInput: EditText
     private lateinit var translationTargetInput: EditText
-    private lateinit var blockedPackagesInput: EditText
     private lateinit var providerPresetSpinner: Spinner
     private lateinit var profileSpinner: Spinner
     private lateinit var statusText: TextView
@@ -97,10 +96,6 @@ class SettingsActivity : AppCompatActivity() {
         )
         modelInput = createInput("模型名称", InputType.TYPE_CLASS_TEXT)
         translationTargetInput = createInput("翻译目标语言（默认中文）", InputType.TYPE_CLASS_TEXT)
-        blockedPackagesInput = createInput("敏感应用包名（每行一个，可留空）", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
-            minLines = 3
-            maxLines = 6
-        }
         providerPresetSpinner = createSpinner()
         val btnTestConfig = createButton("测试配置", false) { testConfig() }
         val btnSaveConfig = createButton("保存配置", true) { saveConfig() }
@@ -134,7 +129,6 @@ class SettingsActivity : AppCompatActivity() {
         providerBaseUrlInput.setText(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
         modelInput.setText(AppPreferences.DEFAULT_PROVIDER_MODEL)
         translationTargetInput.setText(preferences.getTranslationTargetLanguage())
-        blockedPackagesInput.setText(preferences.getBlockedPackageNames().sorted().joinToString("\n"))
         configurePresetControls()
         configureProfileControls()
         syncPresetSelection(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
@@ -190,14 +184,13 @@ class SettingsActivity : AppCompatActivity() {
             addView(createBodyText("默认自动判断；遇到特殊模型时可在这里手动覆盖。"))
             addView(createInputModeSelector())
 
-            addView(ScreenAskUi.sectionTitle(this@SettingsActivity, "翻译与隐私").apply {
+            addView(ScreenAskUi.sectionTitle(this@SettingsActivity, "翻译与操作").apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = (16 * dp).toInt(); bottomMargin = (8 * dp).toInt() }
             })
             addView(translationTargetInput)
-            addView(blockedPackagesInput)
             addView(createButton("调整悬浮窗快捷操作", false) { showQuickActionOrdering() })
 
             addView(ScreenAskUi.sectionTitle(this@SettingsActivity, "连接诊断").apply {
@@ -565,7 +558,6 @@ class SettingsActivity : AppCompatActivity() {
                     syncPresetSelection(status.baseUrl ?: AppPreferences.DEFAULT_PROVIDER_BASE_URL)
                     apiKeyInput.setText("")
                     translationTargetInput.setText(preferences.getTranslationTargetLanguage())
-                    blockedPackagesInput.setText(preferences.getBlockedPackageNames().sorted().joinToString("\n"))
                     lastKnownConfigStatus = status
                     selectInputMode(status.inputMode)
                     lastDiagnosticError = null
@@ -622,10 +614,6 @@ class SettingsActivity : AppCompatActivity() {
     private fun saveConfig() {
         val payload = gatherPayload(requireApiKey = true) ?: return
         val translationTarget = translationTargetInput.text.toString().trim()
-        val blockedPackages = blockedPackagesInput.text.toString()
-            .split(',', '\n', '\r')
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
         updateStatus("正在保存配置...")
         executor.execute {
             try {
@@ -638,7 +626,6 @@ class SettingsActivity : AppCompatActivity() {
                     inputMode = selectedInputMode
                 )
                 preferences.saveTranslationTargetLanguage(translationTarget)
-                preferences.saveBlockedPackageNames(blockedPackages)
                 runOnUiThread {
                     editingProfileId = saved.profileId
                     refreshProfileSelector(saved.profileId)

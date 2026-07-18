@@ -5,6 +5,8 @@ import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.screenask.assistant.MainActivity
+import com.screenask.assistant.capture.CapturePermissionActivity
+import com.screenask.assistant.capture.ScreenCaptureGateway
 
 class ScreenAskTileService : TileService() {
     override fun onStartListening() {
@@ -22,8 +24,13 @@ class ScreenAskTileService : TileService() {
             OverlayService.stop(this)
             qsTile?.state = Tile.STATE_INACTIVE
         } else {
-            OverlayService.start(this)
-            qsTile?.state = Tile.STATE_ACTIVE
+            if (ScreenCaptureGateway.isCaptureSessionActive()) {
+                OverlayService.start(this)
+                qsTile?.state = Tile.STATE_ACTIVE
+            } else {
+                startActivity(CapturePermissionActivity.createStartOverlayIntent(this))
+                qsTile?.state = Tile.STATE_INACTIVE
+            }
         }
         qsTile?.updateTile()
     }

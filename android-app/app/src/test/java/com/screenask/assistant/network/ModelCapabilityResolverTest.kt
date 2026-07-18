@@ -15,8 +15,7 @@ class ModelCapabilityResolverTest {
         assertTrue(ModelCapabilityResolver.acceptsImages("unknown-model", ModelInputMode.VISION))
     }
 
-    @Test fun smartFastCanFallBackToVisionForKnownModels() {
-        assertTrue(ModelCapabilityResolver.acceptsImages("qwen3.5-122b-a10b", ModelInputMode.SMART_FAST))
-        assertFalse(ModelCapabilityResolver.acceptsImages("unknown-model", ModelInputMode.SMART_FAST))
+    @Test fun unknownModelsUseOcrInAutoMode() {
+        assertFalse(ModelCapabilityResolver.acceptsImages("unknown-model", ModelInputMode.AUTO))
     }
 }
