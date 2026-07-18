@@ -154,6 +154,10 @@ class ScreenAskApiClient(
             override fun onComplete(content: String) {
                 callbacks.onComplete(content)
             }
+
+            override fun onFinishReason(finishReason: String?) {
+                callbacks.onFinishReason(finishReason)
+            }
         }
 
         Log.d(
@@ -162,7 +166,7 @@ class ScreenAskApiClient(
                 "rawTextLength=${effectiveRequest.rawText.length} hasImage=$hasImage maxTokens=$maxTokens"
         )
 
-        val content = try {
+        val streamingResponse = try {
             requestCompletionStreaming(
                 baseUrl = prepared.baseUrl,
                 apiKey = prepared.apiKey,
@@ -197,8 +201,10 @@ class ScreenAskApiClient(
             callbacks.onFirstToken()
             callbacks.onDelta(fallbackContent)
             callbacks.onComplete(fallbackContent)
-            fallbackContent
+            callbacks.onFinishReason(null)
+            StreamingResponse(fallbackContent, null)
         }
+        val content = streamingResponse.content
 
         Log.d(
             PERF_TAG,
@@ -209,7 +215,8 @@ class ScreenAskApiClient(
             operation = effectiveRequest.operation,
             scene = effectiveRequest.scene,
             model = prepared.model,
-            content = content
+            content = content,
+            finishReason = streamingResponse.finishReason
         )
     }
 
@@ -292,7 +299,7 @@ class ScreenAskApiClient(
         deadlineAtMs: Long,
         callbacks: AssistStreamCallbacks,
         requestOptions: ProviderRequestOptions = ProviderRequestOptions()
-    ): String {
+    ): StreamingResponse {
         val requestUrl = "${normalizeBaseUrl(baseUrl)}/chat/completions"
         val requestStartedAtMs = SystemClock.elapsedRealtime()
         val payload = buildCompletionPayload(
@@ -307,6 +314,7 @@ class ScreenAskApiClient(
         var attempt = 1
         while (true) {
             var deliveredFirstToken = false
+            var finishReason: String? = null
             try {
                 val remainingMs = remainingTimeMs(deadlineAtMs)
                 Log.d(
@@ -347,6 +355,9 @@ class ScreenAskApiClient(
                             }
 
                             val delta = SsePayloadParser.extractDelta(parseJsonObject(data))
+                            if (!delta.finishReason.isNullOrBlank()) {
+                                finishReason = delta.finishReason
+                            }
                             if (!providerEventSeen && (delta.content.isNotBlank() || delta.reasoning.isNotBlank())) {
                                 providerEventSeen = true
                                 Log.d(PERF_TAG, "provider streaming first event in ${SystemClock.elapsedRealtime() - requestStartedAtMs}ms")
@@ -379,12 +390,13 @@ class ScreenAskApiClient(
                     }
 
                     callbacks.onComplete(content)
+                    callbacks.onFinishReason(finishReason)
                     Log.d(
                         PERF_TAG,
                         "provider streaming request finished responseCode=${activeResponse.code} in " +
                             "${SystemClock.elapsedRealtime() - requestStartedAtMs}ms"
                     )
-                    return content
+                    return StreamingResponse(content, finishReason)
                 }
             } catch (error: Exception) {
                 if (error is StreamCompatibilityException) throw error
@@ -745,7 +757,13 @@ class ScreenAskApiClient(
 
     data class StreamingDelta(
         val content: String = "",
-        val reasoning: String = ""
+        val reasoning: String = "",
+        val finishReason: String? = null
+    )
+
+    private data class StreamingResponse(
+        val content: String,
+        val finishReason: String?
     )
 
 

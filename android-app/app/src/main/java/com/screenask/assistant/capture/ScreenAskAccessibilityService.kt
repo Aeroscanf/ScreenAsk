@@ -6,12 +6,15 @@ import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.screenask.assistant.ai.AssistOperation
 import java.util.Locale
 
 class ScreenAskAccessibilityService : AccessibilityService() {
@@ -38,6 +41,56 @@ class ScreenAskAccessibilityService : AccessibilityService() {
     }
 
     fun findBestTargetWindowId(ownPackageName: String): Int? {
+        return findBestTargetWindow(ownPackageName)?.id
+    }
+
+    fun extractBestWindowText(
+        ownPackageName: String,
+        operation: AssistOperation,
+        userPrompt: String
+    ): Result<AccessibleScreenText> {
+        return runCatching {
+            val window = findBestTargetWindow(ownPackageName)
+                ?: throw IllegalStateException("未找到可读取的目标窗口。")
+            val root = window.root ?: rootInActiveWindow
+                ?: throw IllegalStateException("当前页面未提供可访问文字。")
+            val nodes = mutableListOf<AccessibleTextNode>()
+            val pending = ArrayDeque<AccessibilityNodeInfo>()
+            pending.add(root)
+            var inspected = 0
+            while (pending.isNotEmpty() && inspected < MAX_TEXT_NODES) {
+                val node = pending.removeFirst()
+                inspected += 1
+                if (node.isVisibleToUser && node.isImportantForAccessibility && !node.isPassword) {
+                    val value = sequenceOf(node.text, node.contentDescription)
+                        .mapNotNull { it?.toString()?.trim() }
+                        .firstOrNull { it.isNotBlank() }
+                    if (!value.isNullOrBlank()) {
+                        val bounds = Rect()
+                        node.getBoundsInScreen(bounds)
+                        if (!bounds.isEmpty) {
+                            nodes += AccessibleTextNode(value, bounds)
+                        }
+                    }
+                }
+                for (index in 0 until node.childCount) {
+                    node.getChild(index)?.let(pending::addLast)
+                }
+            }
+            val normalized = AccessibleTextQuality.normalize(nodes)
+            if (!AccessibleTextQuality.isUsable(normalized, nodes.size, operation, userPrompt)) {
+                throw IllegalStateException("当前页面的无障碍文字不足以可靠分析。")
+            }
+            AccessibleScreenText(
+                packageName = root.packageName?.toString(),
+                windowId = window.id,
+                text = normalized,
+                nodes = nodes.size
+            )
+        }
+    }
+
+    private fun findBestTargetWindow(ownPackageName: String): AccessibilityWindowInfo? {
         val normalizedOwnPackage = ownPackageName.lowercase(Locale.ROOT)
         val candidates = windows.orEmpty()
             .filter { window ->
@@ -48,9 +101,9 @@ class ScreenAskAccessibilityService : AccessibilityService() {
                         ?: true
             }
 
-        return candidates.firstOrNull { it.isFocused }?.id
-            ?: candidates.firstOrNull { it.isActive }?.id
-            ?: candidates.firstOrNull()?.id
+        return candidates.firstOrNull { it.isFocused }
+            ?: candidates.firstOrNull { it.isActive }
+            ?: candidates.firstOrNull()
     }
 
     @SuppressLint("NewApi")
@@ -119,6 +172,7 @@ class ScreenAskAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val PERF_TAG = "ScreenAskPerf"
+        private const val MAX_TEXT_NODES = 500
 
         @Volatile
         private var activeService: ScreenAskAccessibilityService? = null
@@ -149,9 +203,15 @@ class ScreenAskAccessibilityService : AccessibilityService() {
                 .any { it.lowercase(Locale.ROOT) == componentName }
         }
 
-        fun isReady(context: Context): Boolean {
-            return isConnected() || isEnabledInSettings(context)
+        fun availability(context: Context): CaptureAvailability {
+            return when {
+                isConnected() -> CaptureAvailability.CONNECTED
+                isEnabledInSettings(context) -> CaptureAvailability.ENABLED_NOT_CONNECTED
+                else -> CaptureAvailability.DISABLED
+            }
         }
+
+        fun isReady(context: Context): Boolean = availability(context) == CaptureAvailability.CONNECTED
 
         fun describeScreenshotFailure(errorCode: Int): String {
             return when (errorCode) {
@@ -178,4 +238,10 @@ class ScreenAskAccessibilityService : AccessibilityService() {
             }
         }
     }
+}
+
+enum class CaptureAvailability {
+    CONNECTED,
+    ENABLED_NOT_CONNECTED,
+    DISABLED
 }

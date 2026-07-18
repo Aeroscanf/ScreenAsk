@@ -233,16 +233,23 @@ class SettingsActivity : AppCompatActivity() {
     private fun createInputModeSelector(): LinearLayout {
         val dp = resources.displayMetrics.density
         return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            ModelInputMode.entries.forEachIndexed { index, mode ->
-                val button = createButton(mode.label, mode == selectedInputMode) {
-                    selectInputMode(mode)
+            orientation = LinearLayout.VERTICAL
+            ModelInputMode.entries.chunked(2).forEachIndexed { rowIndex, modes ->
+                val row = LinearLayout(this@SettingsActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
                 }
-                button.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (index > 0) marginStart = (6 * dp).toInt()
+                modes.forEachIndexed { index, mode ->
+                    val button = createButton(mode.label, mode == selectedInputMode) {
+                        selectInputMode(mode)
+                    }
+                    button.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (index > 0) marginStart = (6 * dp).toInt()
+                        if (rowIndex > 0) topMargin = (6 * dp).toInt()
+                    }
+                    inputModeButtons[mode] = button
+                    row.addView(button)
                 }
-                inputModeButtons[mode] = button
-                addView(button)
+                addView(row)
             }
         }
     }

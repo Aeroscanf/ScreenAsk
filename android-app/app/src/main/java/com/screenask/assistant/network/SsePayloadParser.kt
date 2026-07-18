@@ -15,7 +15,8 @@ object SsePayloadParser {
             },
             reasoning = contentToText(delta?.opt("reasoning_content")).ifBlank {
                 contentToText(message?.opt("reasoning_content"))
-            }
+            },
+            finishReason = first.optString("finish_reason").trim().ifBlank { null }
         )
     }
 

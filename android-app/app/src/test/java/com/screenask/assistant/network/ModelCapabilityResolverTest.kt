@@ -14,4 +14,9 @@ class ModelCapabilityResolverTest {
         assertFalse(ModelCapabilityResolver.acceptsImages("gpt-4o", ModelInputMode.TEXT_OCR))
         assertTrue(ModelCapabilityResolver.acceptsImages("unknown-model", ModelInputMode.VISION))
     }
+
+    @Test fun smartFastCanFallBackToVisionForKnownModels() {
+        assertTrue(ModelCapabilityResolver.acceptsImages("qwen3.5-122b-a10b", ModelInputMode.SMART_FAST))
+        assertFalse(ModelCapabilityResolver.acceptsImages("unknown-model", ModelInputMode.SMART_FAST))
+    }
 }

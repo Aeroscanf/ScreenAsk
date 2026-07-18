@@ -7,20 +7,26 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.screenask.assistant.ai.AssistOperation
+import com.screenask.assistant.capture.ScreenAskAccessibilityService
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.data.LastOcrStore
+import com.screenask.assistant.network.AssistCallHandle
 import com.screenask.assistant.network.AssistRequest
 import com.screenask.assistant.network.AssistResult
-import com.screenask.assistant.network.AssistCallHandle
-import com.screenask.assistant.network.AssistStreamCallbacks
 import com.screenask.assistant.network.BitmapDataUrlEncoder
 import com.screenask.assistant.network.ModelCapabilityResolver
 import com.screenask.assistant.network.ScreenAskApiClient
+import com.screenask.assistant.network.AssistStreamCallbacks
 import com.screenask.assistant.ocr.LowQualityImageException
 import com.screenask.assistant.ocr.MlKitOcrEngine
+import com.screenask.assistant.ocr.OcrCancelledException
 import com.screenask.assistant.ocr.OcrResult
-import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 object OverlayAssistCoordinator {
     interface UiCallbacks {
@@ -30,8 +36,20 @@ object OverlayAssistCoordinator {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
-    private val imageExecutor = Executors.newSingleThreadExecutor()
+    private val workerExecutor = ThreadPoolExecutor(
+        1,
+        1,
+        0L,
+        TimeUnit.MILLISECONDS,
+        LinkedBlockingQueue()
+    )
+    private val imageExecutor = ThreadPoolExecutor(
+        1,
+        1,
+        0L,
+        TimeUnit.MILLISECONDS,
+        LinkedBlockingQueue()
+    )
     private val ocrEngine = MlKitOcrEngine()
     private val lock = Any()
 
@@ -44,501 +62,453 @@ object OverlayAssistCoordinator {
     private var activeRequestToken = 0
     private var activeRequestStartedAtMs = 0L
     private var finishPending = false
-    private var activeAssistCall: AssistCallHandle? = null
+    private var activeJob: AssistJob? = null
 
     fun attachUi(callbacks: UiCallbacks) {
         uiCallbacks = callbacks
         mainHandler.post {
-            if (uiCallbacks !== callbacks) {
-                return@post
-            }
+            if (uiCallbacks !== callbacks) return@post
             callbacks.onState(latestState)
-            if (consumeFinishPending()) {
-                callbacks.onFinished()
-            }
+            if (consumeFinishPending()) callbacks.onFinished()
         }
     }
 
     fun detachUi(callbacks: UiCallbacks) {
-        if (uiCallbacks === callbacks) {
-            uiCallbacks = null
-        }
+        if (uiCallbacks === callbacks) uiCallbacks = null
     }
 
     fun startCaptureFlow(
         context: Context,
         operation: AssistOperation,
         userPrompt: String,
-        beforeFullScreenCapture: (() -> Unit)? = null
+        beforeFullScreenCapture: (() -> Unit)? = null,
+        captureScope: CaptureScope = CaptureScope.FULL_SCREEN
     ) {
         val appContext = context.applicationContext
-        cancelCurrentAssistCall()
-        val requestToken = synchronized(lock) {
-            activeRequestToken += 1
-            activeRequestStartedAtMs = SystemClock.elapsedRealtime()
-            finishPending = false
-            activeRequestToken
+        val job = beginJob()
+        updateState(AssistUiState.Capturing())
+        logPerf(job, "capture flow started operation=$operation")
+
+        val preferences = AppPreferences(appContext)
+        if (
+            captureScope == CaptureScope.FULL_SCREEN &&
+            preferences.getModelInputMode() == com.screenask.assistant.settings.ModelInputMode.SMART_FAST
+        ) {
+            val fastStartedAtMs = SystemClock.elapsedRealtime()
+            val textResult = ScreenAskAccessibilityService.active()
+                ?.extractBestWindowText(appContext.packageName, operation, userPrompt)
+            if (textResult?.isSuccess == true && isCurrent(job)) {
+                val accessible = textResult.getOrThrow()
+                logPerf(
+                    job,
+                    "smart fast accepted nodes=${accessible.nodes} textLength=${accessible.text.length} " +
+                        "in ${SystemClock.elapsedRealtime() - fastStartedAtMs}ms"
+                )
+                submitContext(
+                    appContext,
+                    job,
+                    operation,
+                    userPrompt,
+                    ScreenContext(
+                        rawText = accessible.text,
+                        scene = "accessible_text",
+                        source = ScreenContext.Source.ACCESSIBILITY_TEXT,
+                        packageName = accessible.packageName
+                    )
+                )
+                return
+            }
+            logPerf(
+                job,
+                "smart fast fallback reason=${textResult?.exceptionOrNull()?.message ?: "service unavailable"}"
+            )
         }
 
-        updateState(AssistUiState.Capturing())
-        logPerf(requestToken, "capture flow started operation=$operation")
         ScreenCaptureGateway.capture(
             context = appContext,
             beforeFullScreenCapture = beforeFullScreenCapture
         ) { captureResult ->
-            if (!isRequestCurrent(requestToken)) {
+            if (!isCurrent(job)) {
                 captureResult.getOrNull()?.recycle()
                 return@capture
             }
-            handleCapturedBitmap(appContext, requestToken, operation, userPrompt, captureResult)
+            val bitmap = captureResult.getOrNull()
+            if (captureScope == CaptureScope.REGION && bitmap != null) {
+                updateState(AssistUiState.SelectingRegion())
+                RegionSelectionOverlay.show(appContext, bitmap) { selected ->
+                    if (!isCurrent(job)) {
+                        selected.getOrNull()?.recycle()
+                        return@show
+                    }
+                    handleCapturedBitmap(appContext, job, operation, userPrompt, selected)
+                }
+            } else {
+                handleCapturedBitmap(appContext, job, operation, userPrompt, captureResult)
+            }
         }
+    }
+
+    fun startFollowUpFlow(context: Context, userPrompt: String) {
+        val appContext = context.applicationContext
+        val session = AssistSessionStore.current()
+        if (session == null) {
+            val job = beginJob()
+            reportError(appContext, job, "当前屏幕上下文已失效，请先重新截取画面。")
+            return
+        }
+        val job = beginJob()
+        updateState(AssistUiState.Streaming("正在沿用当前屏幕继续提问..."))
+        logPerf(job, "follow up started session=${session.id}")
+        submitContext(
+            context = appContext,
+            job = job,
+            operation = AssistOperation.ASK,
+            userPrompt = userPrompt,
+            screenContext = session.context,
+            session = session
+        )
+    }
+
+    fun hasReusableSession(): Boolean = AssistSessionStore.hasActiveSession()
+
+    fun clearSession() {
+        AssistSessionStore.clear()
     }
 
     fun cancelActiveRequest() {
-        cancelCurrentAssistCall()
-        synchronized(lock) {
+        val cancelled = synchronized(lock) {
             activeRequestToken += 1
             activeRequestStartedAtMs = 0L
             finishPending = false
+            activeJob.also { activeJob = null }
         }
+        cancelled?.cancel()
+        workerExecutor.queue.clear()
+        imageExecutor.queue.clear()
+        latestState = AssistUiState.Idle
     }
 
     fun resetUiState() {
-        synchronized(lock) {
-            finishPending = false
-        }
+        synchronized(lock) { finishPending = false }
         latestState = AssistUiState.Idle
+    }
+
+    private fun beginJob(): AssistJob {
+        val previous = synchronized(lock) {
+            activeJob.also { activeJob = null }
+        }
+        previous?.cancel()
+        workerExecutor.queue.clear()
+        imageExecutor.queue.clear()
+        return synchronized(lock) {
+            activeRequestToken += 1
+            activeRequestStartedAtMs = SystemClock.elapsedRealtime()
+            finishPending = false
+            AssistJob(activeRequestToken).also { activeJob = it }
+        }
     }
 
     private fun handleCapturedBitmap(
         context: Context,
-        requestToken: Int,
+        job: AssistJob,
         operation: AssistOperation,
         userPrompt: String,
         result: Result<Bitmap>
     ) {
         val bitmap = result.getOrElse { error ->
-            reportError(context, requestToken, "Screenshot failed: ${error.message}")
+            if (error is RegionSelectionCancelledException) {
+                updateState(AssistUiState.Cancelled("已取消区域选择"))
+                notifyFinished(job)
+                return
+            }
+            reportError(context, job, "截图失败：${error.message}")
             return
         }
-
-        if (!isRequestCurrent(requestToken)) {
+        if (!isCurrent(job)) {
             bitmap.recycle()
             return
         }
 
-        logPerf(
-            requestToken,
-            "capture delivered size=${bitmap.width}x${bitmap.height}"
-        )
+        logPerf(job, "capture delivered size=${bitmap.width}x${bitmap.height}")
         val preferences = AppPreferences(context)
         val modelAcceptsScreenshot = ModelCapabilityResolver.acceptsImages(
             preferences.getProviderModel(),
             preferences.getModelInputMode()
         )
         if (modelAcceptsScreenshot) {
-            submitVisualAssist(context, requestToken, operation, userPrompt, bitmap)
+            submitVisualAssist(context, job, operation, userPrompt, bitmap)
             return
         }
 
         notifyOcrStarted()
         updateState(AssistUiState.Recognizing())
         val ocrStartedAtMs = SystemClock.elapsedRealtime()
-        logPerf(requestToken, "ocr started")
-        val debugCapturePath: String? = null
-        ocrEngine.recognize(bitmap, ocr@{ ocrResult ->
+        logPerf(job, "ocr started")
+        ocrEngine.recognize(bitmap, { !isCurrent(job) }) { ocrResult ->
             bitmap.recycle()
-            if (!isRequestCurrent(requestToken)) {
-                return@ocr
-            }
+            if (!isCurrent(job)) return@recognize
 
             logPerf(
-                requestToken,
-                "ocr callback received in ${SystemClock.elapsedRealtime() - ocrStartedAtMs}ms " +
-                    "success=${ocrResult.isSuccess}"
+                job,
+                "ocr callback received in ${SystemClock.elapsedRealtime() - ocrStartedAtMs}ms success=${ocrResult.isSuccess}"
             )
-
-            executor.execute {
-                if (!isRequestCurrent(requestToken)) {
-                    return@execute
+            val recognized = ocrResult.getOrElse { error ->
+                if (error is OcrCancelledException) return@recognize
+                if (error is LowQualityImageException) {
+                    reportError(context, job, "文字识别失败：${error.message}")
+                    return@recognize
                 }
-
-                val recognized = ocrResult.getOrElse { error ->
-                    if (error is LowQualityImageException) {
-                        reportError(context, requestToken, "OCR failed: ${error.message}")
-                        return@execute
-                    }
-                    OcrResult(rawText = "", scene = "image_only")
-                }
-
-                if (!isRequestCurrent(requestToken)) {
-                    return@execute
-                }
-
-                logPerf(
-                    requestToken,
-                    "ocr accepted source=${recognized.source} rawTextLength=${recognized.rawText.length}"
-                )
-                LastOcrStore.result = recognized
-                updateState(AssistUiState.Streaming("正在请求模型回答..."))
-                submitAssistInternal(
-                    context = context,
-                    requestToken = requestToken,
-                    operation = operation,
-                    userPrompt = userPrompt,
+                OcrResult(rawText = "", scene = "image_only")
+            }
+            if (!isCurrent(job)) return@recognize
+            LastOcrStore.result = recognized
+            logPerf(job, "ocr accepted source=${recognized.source} rawTextLength=${recognized.rawText.length}")
+            submitContext(
+                context,
+                job,
+                operation,
+                userPrompt,
+                ScreenContext(
                     rawText = recognized.rawText,
                     scene = recognized.scene,
-                    screenshotDataUrl = null,
-                    debugCapturePath = debugCapturePath
+                    source = ScreenContext.Source.OCR
                 )
-            }
-        })
+            )
+        }
     }
 
     private fun submitVisualAssist(
         context: Context,
-        requestToken: Int,
+        job: AssistJob,
         operation: AssistOperation,
         userPrompt: String,
         bitmap: Bitmap
     ) {
         updateState(AssistUiState.Capturing("正在发送高清截图给模型..."))
         val encodeStartedAtMs = SystemClock.elapsedRealtime()
-        imageExecutor.execute {
-            val screenshotDataUrl = runCatching {
-                BitmapDataUrlEncoder.toScreenshotDataUrl(bitmap)
-            }.onSuccess {
-                logPerf(
-                    requestToken,
-                    "image encoded in ${SystemClock.elapsedRealtime() - encodeStartedAtMs}ms"
-                )
-            }.onFailure { error ->
-                Log.w(
-                    PERF_TAG,
-                    "request#$requestToken image encode failed after " +
-                        "${SystemClock.elapsedRealtime() - encodeStartedAtMs}ms",
-                    error
-                )
-            }.getOrNull()
+        job.imageFuture = imageExecutor.submit {
+            val dataUrl = runCatching { BitmapDataUrlEncoder.toScreenshotDataUrl(bitmap) }
+                .onSuccess {
+                    logPerf(job, "image encoded in ${SystemClock.elapsedRealtime() - encodeStartedAtMs}ms")
+                }
+                .getOrElse { error ->
+                    Log.w(PERF_TAG, "request#${job.token} image encode failed", error)
+                    ""
+                }
             bitmap.recycle()
-
-            if (!isRequestCurrent(requestToken)) {
-                return@execute
+            if (!isCurrent(job)) return@submit
+            if (dataUrl.isBlank()) {
+                reportError(context, job, "截图编码失败。")
+                return@submit
             }
-
-            if (screenshotDataUrl.isNullOrBlank()) {
-                reportError(context, requestToken, "Screenshot encoding failed.")
-                return@execute
-            }
-
-            updateState(AssistUiState.Streaming("正在请求模型回答..."))
-            submitAssistInternal(
-                context = context,
-                requestToken = requestToken,
-                operation = operation,
-                userPrompt = userPrompt,
-                rawText = "",
-                scene = "image_only",
-                screenshotDataUrl = screenshotDataUrl,
-                debugCapturePath = null
+            submitContext(
+                context,
+                job,
+                operation,
+                userPrompt,
+                ScreenContext(
+                    rawText = "",
+                    scene = "image_only",
+                    screenshotDataUrl = dataUrl,
+                    source = ScreenContext.Source.VISION
+                )
             )
         }
     }
 
-    private fun submitAssist(
+    private fun submitContext(
         context: Context,
-        requestToken: Int,
+        job: AssistJob,
         operation: AssistOperation,
         userPrompt: String,
-        rawText: String,
-        scene: String,
-        screenshotDataUrl: String?,
-        debugCapturePath: String?
+        screenContext: ScreenContext,
+        session: AssistSession? = null
     ) {
+        if (!isCurrent(job)) return
+        val activeSession = session ?: AssistSessionStore.begin(screenContext)
         updateState(AssistUiState.Streaming("正在请求模型回答..."))
-        executor.execute {
-            submitAssistInternal(
-                context = context,
-                requestToken = requestToken,
-                operation = operation,
-                userPrompt = userPrompt,
-                rawText = rawText,
-                scene = scene,
-                screenshotDataUrl = screenshotDataUrl,
-                debugCapturePath = debugCapturePath
-            )
+        job.workerFuture = workerExecutor.submit {
+            submitAssistInternal(context, job, operation, userPrompt, activeSession)
         }
     }
 
     private fun submitAssistInternal(
         context: Context,
-        requestToken: Int,
+        job: AssistJob,
         operation: AssistOperation,
         userPrompt: String,
-        rawText: String,
-        scene: String,
-        screenshotDataUrl: String?,
-        debugCapturePath: String?
+        session: AssistSession
     ) {
-        if (!isRequestCurrent(requestToken)) {
-            return
-        }
-
+        if (!isCurrent(job)) return
         val apiClient = ScreenAskApiClient(AppPreferences(context))
         synchronized(lock) {
-            if (activeRequestToken != requestToken) {
-                return
-            }
-            activeAssistCall?.cancel()
-            activeAssistCall = apiClient
+            if (!isCurrent(job)) return
+            job.call = apiClient
         }
 
+        val screenContext = session.context
         try {
-            logPerf(
-                requestToken,
-                "request body ready rawTextLength=${rawText.length} hasImage=${!screenshotDataUrl.isNullOrBlank()}"
-            )
             val request = AssistRequest(
                 operation = operation,
-                rawText = rawText,
-                scene = scene,
+                rawText = screenContext.rawText,
+                scene = screenContext.scene,
                 userPrompt = userPrompt,
-                screenshotDataUrl = screenshotDataUrl
+                screenshotDataUrl = screenContext.screenshotDataUrl,
+                conversation = session.turns.toList()
+            )
+            logPerf(
+                job,
+                "request body ready source=${screenContext.source} rawTextLength=${screenContext.rawText.length} " +
+                    "hasImage=${!screenContext.screenshotDataUrl.isNullOrBlank()} history=${session.turns.size}"
             )
             val streamedContent = StringBuilder()
             var lastUiUpdateAtMs = 0L
             var firstTokenSeen = false
-            logPerf(requestToken, "model request started")
+            logPerf(job, "model request started")
             val result = apiClient.assistStreaming(
                 request,
                 object : AssistStreamCallbacks {
                     override fun onThinkingStarted() {
-                        if (!isRequestCurrent(requestToken)) return
+                        if (!isCurrent(job)) return
                         updateState(AssistUiState.Thinking())
-                        logPerf(requestToken, "first provider reasoning event")
+                        logPerf(job, "first provider reasoning event")
                     }
 
                     override fun onFirstToken() {
-                        if (!isRequestCurrent(requestToken)) {
-                            return
-                        }
+                        if (!isCurrent(job)) return
                         firstTokenSeen = true
                         updateState(AssistUiState.Streaming("正在接收模型回答..."))
-                        logPerf(requestToken, "first delta")
+                        logPerf(job, "first delta")
                     }
 
                     override fun onDelta(delta: String) {
-                        if (!isRequestCurrent(requestToken)) {
-                            return
-                        }
+                        if (!isCurrent(job)) return
                         streamedContent.append(delta)
                         val now = SystemClock.elapsedRealtime()
-                        if (
-                            firstTokenSeen &&
-                            (now - lastUiUpdateAtMs >= STREAM_UI_UPDATE_INTERVAL_MS ||
-                                streamedContent.length <= delta.length)
-                        ) {
+                        if (firstTokenSeen && (now - lastUiUpdateAtMs >= STREAM_UI_UPDATE_INTERVAL_MS || streamedContent.length <= delta.length)) {
                             lastUiUpdateAtMs = now
-                            OverlayService.showStreamingResult(
-                                context,
-                                "正在生成回答",
-                                withDebugCapturePath(streamedContent.toString(), debugCapturePath)
-                            )
+                            OverlayService.showStreamingResult(context, "正在生成回答", streamedContent.toString())
                         }
                     }
 
                     override fun onComplete(content: String) {
-                        if (!isRequestCurrent(requestToken)) {
-                            return
-                        }
-                        logPerf(requestToken, "final result text completed length=${content.length}")
+                        if (isCurrent(job)) logPerf(job, "final result text completed length=${content.length}")
                     }
                 }
             )
-
-            if (!isRequestCurrent(requestToken)) {
-                return
-            }
-
-            logPerf(requestToken, "model response received")
+            if (!isCurrent(job)) return
+            AssistSessionStore.append(session.id, userPrompt, result.content)
+            logPerf(job, "model response received")
             mainHandler.post {
-                if (!isRequestCurrent(requestToken)) {
-                    return@post
-                }
+                if (!isCurrent(job)) return@post
                 OverlayService.showResult(
                     context,
                     result.title,
                     result.summary,
-                    formatResultContent(result, debugCapturePath)
+                    result.content,
+                    canContinue = result.finishReason.equals("length", ignoreCase = true)
                 )
-                logPerf(requestToken, "result shown")
-                notifyFinished(requestToken)
+                logPerf(job, "result shown")
+                notifyFinished(job)
             }
         } catch (error: Exception) {
-            reportModelRequestFailure(
-                context = context,
-                requestToken = requestToken,
-                error = error,
-                rawText = rawText,
-                hasScreenshot = !screenshotDataUrl.isNullOrBlank(),
-                debugCapturePath = debugCapturePath
-            )
+            if (isCurrent(job)) {
+                reportModelRequestFailure(context, job, error, screenContext)
+            }
         } finally {
             synchronized(lock) {
-                if (activeAssistCall === apiClient) {
-                    activeAssistCall = null
-                }
+                if (activeJob === job) job.call = null
             }
         }
-    }
-
-    private fun cancelCurrentAssistCall() {
-        val call = synchronized(lock) {
-            activeAssistCall.also { activeAssistCall = null }
-        }
-        call?.cancel()
     }
 
     private fun reportModelRequestFailure(
         context: Context,
-        requestToken: Int,
+        job: AssistJob,
         error: Exception,
-        rawText: String,
-        hasScreenshot: Boolean,
-        debugCapturePath: String?
+        screenContext: ScreenContext
     ) {
         mainHandler.post {
-            if (!isRequestCurrent(requestToken)) {
-                return@post
-            }
+            if (!isCurrent(job)) return@post
             val content = buildString {
                 appendLine("模型请求失败，未收到 AI 回复。")
                 appendLine()
                 appendLine(error.message ?: error.javaClass.simpleName)
-                appendLine()
-                if (rawText.isNotBlank()) {
-                    appendLine("本次已识别到的屏幕文字：")
-                    append(rawText.take(MAX_FAILURE_OCR_PREVIEW_LENGTH))
-                    if (rawText.length > MAX_FAILURE_OCR_PREVIEW_LENGTH) {
-                        appendLine()
-                        append("...（内容过长，已截断）")
-                    }
-                } else if (hasScreenshot) {
-                    append("截图已获取，但没有识别到文字；模型服务当前不可用，因此无法继续基于图片回答。")
-                } else {
-                    append("截图和文字识别结果都不可用，请重新尝试。")
+                if (screenContext.rawText.isNotBlank()) {
+                    appendLine()
+                    appendLine("本次已获取到的屏幕文字：")
+                    append(screenContext.rawText.take(MAX_FAILURE_TEXT_LENGTH))
+                    if (screenContext.rawText.length > MAX_FAILURE_TEXT_LENGTH) append("\n...（内容过长，已截断）")
                 }
             }
-            OverlayService.showResult(
-                context,
-                "模型请求失败",
-                "请检查模型网络、base URL、API Key 或模型名。",
-                withDebugCapturePath(content, debugCapturePath)
-            )
-            notifyFinished(requestToken)
+            OverlayService.showResult(context, "模型请求失败", "可重试或检查模型配置。", content)
+            notifyFinished(job)
         }
     }
 
-    private fun reportError(context: Context, requestToken: Int, message: String) {
+    private fun reportError(context: Context, job: AssistJob, message: String) {
         mainHandler.post {
-            if (!isRequestCurrent(requestToken)) {
-                return@post
-            }
+            if (!isCurrent(job)) return@post
             OverlayService.showError(context, message)
-            notifyFinished(requestToken)
+            notifyFinished(job)
         }
     }
 
-    private fun notifyFinished(requestToken: Int) {
-        if (!isRequestCurrent(requestToken)) {
-            return
-        }
-
+    private fun notifyFinished(job: AssistJob) {
+        if (!isCurrent(job)) return
         synchronized(lock) {
-            if (activeRequestToken == requestToken) {
-                finishPending = true
-            }
+            if (activeJob === job) finishPending = true
         }
-
         mainHandler.post {
             val callbacks = uiCallbacks ?: return@post
-            if (consumeFinishPending()) {
-                callbacks.onFinished()
-            }
+            if (consumeFinishPending()) callbacks.onFinished()
         }
     }
 
     private fun updateState(state: AssistUiState) {
         latestState = state
-        mainHandler.post {
-            uiCallbacks?.onState(state)
-        }
+        mainHandler.post { uiCallbacks?.onState(state) }
     }
 
     private fun notifyOcrStarted() {
-        mainHandler.post {
-            uiCallbacks?.onOcrStarted()
-        }
+        mainHandler.post { uiCallbacks?.onOcrStarted() }
     }
 
-    private fun isRequestCurrent(requestToken: Int): Boolean {
-        synchronized(lock) {
-            return activeRequestToken == requestToken
-        }
+    private fun isCurrent(job: AssistJob): Boolean = synchronized(lock) {
+        activeJob === job && activeRequestToken == job.token && !job.cancelled.get()
     }
 
-    private fun Bitmap.safeCopy(): Bitmap {
-        return copy(config ?: Bitmap.Config.ARGB_8888, false)
+    private fun logPerf(job: AssistJob, stage: String) {
+        val elapsed = synchronized(lock) {
+            if (activeJob !== job || activeRequestStartedAtMs == 0L) null
+            else SystemClock.elapsedRealtime() - activeRequestStartedAtMs
+        }
+        if (elapsed == null) Log.d(PERF_TAG, "request#${job.token} $stage")
+        else Log.d(PERF_TAG, "request#${job.token} $stage total=${elapsed}ms")
     }
 
-    private fun logPerf(requestToken: Int, stage: String) {
-        val elapsedMs = synchronized(lock) {
-            if (activeRequestToken != requestToken || activeRequestStartedAtMs == 0L) {
-                null
-            } else {
-                SystemClock.elapsedRealtime() - activeRequestStartedAtMs
-            }
-        }
-        if (elapsedMs == null) {
-            Log.d(PERF_TAG, "request#$requestToken $stage")
-            return
-        }
-        Log.d(PERF_TAG, "request#$requestToken $stage total=${elapsedMs}ms")
-    }
-
-    private fun consumeFinishPending(): Boolean {
-        synchronized(lock) {
-            if (!finishPending) {
-                return false
-            }
+    private fun consumeFinishPending(): Boolean = synchronized(lock) {
+        if (!finishPending) false else {
             finishPending = false
-            return true
+            true
         }
     }
 
-    private fun formatResultContent(result: AssistResult): String {
-        return formatResultContent(result, debugCapturePath = null)
-    }
+    private class AssistJob(val token: Int) {
+        val cancelled = AtomicBoolean(false)
+        @Volatile var workerFuture: Future<*>? = null
+        @Volatile var imageFuture: Future<*>? = null
+        @Volatile var call: AssistCallHandle? = null
 
-    private fun formatResultContent(result: AssistResult, debugCapturePath: String?): String {
-        if (debugCapturePath.isNullOrBlank()) {
-            return result.content
+        fun cancel() {
+            if (!cancelled.compareAndSet(false, true)) return
+            call?.cancel()
+            workerFuture?.cancel(true)
+            imageFuture?.cancel(true)
         }
-        return buildString {
-            append(result.content)
-            append("\n\n[debug_capture]\n")
-            append(debugCapturePath)
-        }
-    }
-
-    private fun withDebugCapturePath(message: String, debugCapturePath: String?): String {
-        if (debugCapturePath.isNullOrBlank()) {
-            return message
-        }
-        return "$message\n\n[debug_capture]\n$debugCapturePath"
     }
 
     private const val PERF_TAG = "ScreenAskPerf"
-    private const val MAX_FAILURE_OCR_PREVIEW_LENGTH = 4000
+    private const val MAX_FAILURE_TEXT_LENGTH = 4000
     private const val STREAM_UI_UPDATE_INTERVAL_MS = 90L
 }

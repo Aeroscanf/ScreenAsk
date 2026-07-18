@@ -17,7 +17,8 @@ data class AssistResult(
     val summary: String,
     val content: String,
     val bullets: List<String>,
-    val nextAction: String
+    val nextAction: String,
+    val finishReason: String? = null
 )
 
 data class AssistRequest(
@@ -25,7 +26,13 @@ data class AssistRequest(
     val rawText: String,
     val scene: String,
     val userPrompt: String,
-    val screenshotDataUrl: String? = null
+    val screenshotDataUrl: String? = null,
+    val conversation: List<ConversationTurn> = emptyList()
+)
+
+data class ConversationTurn(
+    val userPrompt: String,
+    val assistantContent: String
 )
 
 data class ProviderMessage(
@@ -45,6 +52,7 @@ interface AssistStreamCallbacks {
     fun onFirstToken() = Unit
     fun onDelta(delta: String) = Unit
     fun onComplete(content: String) = Unit
+    fun onFinishReason(finishReason: String?) = Unit
 }
 
 interface AssistCallHandle {

@@ -15,6 +15,13 @@ class SseAndTextTest {
         assertEquals("内部推理", delta.reasoning)
     }
 
+    @Test fun parsesStreamingFinishReason() {
+        val delta = SsePayloadParser.extractDelta(
+            JSONObject("""{"choices":[{"delta":{},"finish_reason":"length"}]}""")
+        )
+        assertEquals("length", delta.finishReason)
+    }
+
     @Test fun compactorNormalizesWhitespaceAndDeduplicatesLines() {
         val result = OcrTextCompactor.compact("  第一行  \n第一行\n第   二行 ", AssistOperation.ASK)
         assertEquals("第一行\n第 二行", result)

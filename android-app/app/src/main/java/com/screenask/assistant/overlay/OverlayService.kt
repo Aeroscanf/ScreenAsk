@@ -28,6 +28,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -38,6 +39,8 @@ import com.screenask.assistant.R
 import com.screenask.assistant.ai.AssistOperation
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.capture.ScreenCaptureService
+import com.screenask.assistant.capture.ScreenAskAccessibilityService
+import com.screenask.assistant.capture.CaptureAvailability
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.network.ScreenAskApiClient
 import com.screenask.assistant.ui.ScreenAskUi
@@ -59,8 +62,16 @@ class OverlayService : Service() {
     private var resultContainer: View? = null
     private var resultContentText: TextView? = null
     private var copyResultButton: Button? = null
+    private var stopButton: Button? = null
+    private var retryButton: Button? = null
+    private var shareButton: Button? = null
+    private var refreshButton: Button? = null
+    private var continueButton: Button? = null
     private var panelRenderer: OverlayPanelRenderer? = null
     private var composerOperation: AssistOperation = AssistOperation.ASK
+    private var composerUsesSession = false
+    private var lastOperation: AssistOperation = AssistOperation.ASK
+    private var lastPrompt: String = ""
     private var autoExpandWhenResultReady = false
     private var panelManuallyMoved = false
     private var bubbleTouchable = true
@@ -71,6 +82,7 @@ class OverlayService : Service() {
         override fun onState(state: AssistUiState) {
             mainHandler.post {
                 panelRenderer?.render(state)
+                syncProcessingControls(state)
             }
         }
         override fun onOcrStarted() { mainHandler.post { expandPanelForProcessing() } }
@@ -150,6 +162,7 @@ class OverlayService : Service() {
         if (activeInstance === this) activeInstance = null
         OverlayAssistCoordinator.detachUi(overlayCallbacks)
         OverlayAssistCoordinator.cancelActiveRequest()
+        OverlayAssistCoordinator.clearSession()
         removeOverlay()
         ScreenCaptureService.stopPersistentSession(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -342,6 +355,14 @@ class OverlayService : Service() {
             }
             panelHeaderText = headerText
             headerRow.addView(headerText)
+            headerRow.addView(createSmallButton("停止", true) {
+                OverlayAssistCoordinator.cancelActiveRequest()
+                panelRenderer?.render(AssistUiState.Cancelled())
+                showToast("已停止本次操作")
+            }.also {
+                it.visibility = View.GONE
+                stopButton = it
+            })
             headerRow.addView(createSmallButton("收起") { collapsePanel() })
             addView(headerRow)
             attachPanelDragHandler(headerRow)
@@ -394,7 +415,11 @@ class OverlayService : Service() {
                     promptInput?.error = null
                     preferences.saveOverlayDraftPrompt(prompt)
                     hideComposer()
-                    runOverlayOperation(composerOperation, prompt)
+                    if (composerUsesSession) {
+                        runFollowUpOperation(prompt)
+                    } else {
+                        runOverlayOperation(composerOperation, prompt)
+                    }
                 }
                 submit.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (4 * dp).toInt() }
                 val cancel = createPanelButton(getString(R.string.action_cancel), false) { hideComposer() }
@@ -424,13 +449,54 @@ class OverlayService : Service() {
         val dp = resources.displayMetrics.density
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val ask = createPanelButton("Ask", true) { openComposer(AssistOperation.ASK) }
-        ask.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = (6 * dp).toInt() }
+        ask.setOnLongClickListener {
+            runOverlayOperation(AssistOperation.ASK, captureScope = CaptureScope.REGION)
+            true
+        }
+        ask.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = (4 * dp).toInt() }
         val translate = createPanelButton("翻译", false) { runOverlayOperation(AssistOperation.TRANSLATE) }
-        translate.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (6 * dp).toInt() }
+        translate.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = (4 * dp).toInt()
+            marginEnd = (4 * dp).toInt()
+        }
+        lateinit var more: Button
+        more = createPanelButton("更多", false) { showMoreActions(more) }
+        more.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.72f).apply { marginStart = (4 * dp).toInt() }
         row.addView(ask)
         row.addView(translate)
+        row.addView(more)
         actionButtonsContainer = row
         container.addView(row)
+    }
+
+    private fun showMoreActions(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add("总结当前屏幕").setOnMenuItemClickListener {
+                runOverlayOperation(AssistOperation.SUMMARIZE)
+                true
+            }
+            menu.add("简化说明").setOnMenuItemClickListener {
+                runOverlayOperation(AssistOperation.SIMPLIFY)
+                true
+            }
+            menu.add("提取关键点").setOnMenuItemClickListener {
+                runOverlayOperation(AssistOperation.EXTRACT_KEY_POINTS)
+                true
+            }
+            menu.add("题目解析").setOnMenuItemClickListener {
+                runOverlayOperation(AssistOperation.QUIZ_ANALYZE)
+                true
+            }
+            menu.add("框选提问").setOnMenuItemClickListener {
+                runOverlayOperation(AssistOperation.ASK, captureScope = CaptureScope.REGION)
+                true
+            }
+            menu.add("框选翻译").setOnMenuItemClickListener {
+                runOverlayOperation(AssistOperation.TRANSLATE, captureScope = CaptureScope.REGION)
+                true
+            }
+            show()
+        }
     }
 
     private fun createPanelButton(label: String, isPrimary: Boolean, onClick: () -> Unit): Button {
@@ -484,7 +550,7 @@ class OverlayService : Service() {
         }
         val copyButton = createSmallButton(getString(R.string.action_copy_result)) { copyResultToClipboard() }
         copyResultButton = copyButton
-        val followUp = createSmallButton("继续提问") { openComposer(AssistOperation.ASK) }
+        val followUp = createSmallButton("继续提问") { openComposer(AssistOperation.ASK, reuseSession = true) }
         val hide = createSmallButton("收起") { hideResult() }
         copyButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (5 * dp).toInt() }
         followUp.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -495,6 +561,41 @@ class OverlayService : Service() {
         row.addView(copyButton)
         row.addView(followUp)
         row.addView(hide)
+        val secondaryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (4 * dp).toInt()
+            }
+        }
+        val retry = createSmallButton("重试") { retryLastOperation() }.also {
+            it.visibility = View.GONE
+            retryButton = it
+        }
+        val share = createSmallButton("分享") { shareResult() }.also {
+            it.visibility = View.GONE
+            shareButton = it
+        }
+        val refresh = createSmallButton("刷新画面") { refreshScreen() }.also { refreshButton = it }
+        val continueGeneration = createSmallButton("继续生成") {
+            runFollowUpOperation("请从上一段中断处继续生成，不要重复已有内容。")
+        }.also {
+            it.visibility = View.GONE
+            continueButton = it
+        }
+        retry.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (3 * dp).toInt() }
+        share.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = (2 * dp).toInt()
+            marginEnd = (2 * dp).toInt()
+        }
+        refresh.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = (2 * dp).toInt()
+            marginEnd = (2 * dp).toInt()
+        }
+        continueGeneration.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (3 * dp).toInt() }
+        secondaryRow.addView(retry)
+        secondaryRow.addView(share)
+        secondaryRow.addView(refresh)
+        secondaryRow.addView(continueGeneration)
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = (16 * dp).toInt() }
@@ -503,6 +604,7 @@ class OverlayService : Service() {
             })
             addView(scroll)
             addView(row)
+            addView(secondaryRow)
         }
     }
     private fun attachPanelDragHandler(dragHandle: View) {
@@ -566,10 +668,14 @@ class OverlayService : Service() {
         setPanelWindowState(visible = false, touchable = false, focusable = false)
     }
 
-    private fun openComposer(operation: AssistOperation) {
+    private fun openComposer(operation: AssistOperation, reuseSession: Boolean = false) {
         composerOperation = operation
+        composerUsesSession = reuseSession && OverlayAssistCoordinator.hasReusableSession()
         panelHeaderText?.text = getString(R.string.overlay_header)
-        setPanelStatus(helperTextFor(operation), ScreenAskUi.Tone.Neutral)
+        setPanelStatus(
+            if (composerUsesSession) "将沿用上一张屏幕继续提问" else helperTextFor(operation),
+            ScreenAskUi.Tone.Neutral
+        )
         actionButtonsContainer?.visibility = View.GONE
         composerContainer?.visibility = View.VISIBLE
         promptInput?.hint = hintTextFor(operation)
@@ -586,6 +692,7 @@ class OverlayService : Service() {
         composerContainer?.visibility = View.GONE
         actionButtonsContainer?.visibility = View.VISIBLE
         promptInput?.error = null
+        composerUsesSession = false
         hideKeyboard()
         setPanelFocusable(false)
         if (resultContainer?.visibility != View.VISIBLE) {
@@ -597,7 +704,11 @@ class OverlayService : Service() {
         panelRenderer?.setStatus(message, tone)
     }
 
-    private fun runOverlayOperation(operation: AssistOperation, customPrompt: String = "") {
+    private fun runOverlayOperation(
+        operation: AssistOperation,
+        customPrompt: String = "",
+        captureScope: CaptureScope = CaptureScope.FULL_SCREEN
+    ) {
         Log.d(PERF_TAG, "tap operation=$operation")
         OverlayAssistCoordinator.resetUiState()
         autoExpandWhenResultReady = true
@@ -605,6 +716,8 @@ class OverlayService : Service() {
         panelHeaderText?.text = getString(R.string.overlay_header)
         setPanelStatus("正在准备截图...", ScreenAskUi.Tone.Working)
         val resolvedPrompt = customPrompt.ifBlank { defaultPromptFor(operation) }
+        lastOperation = operation
+        lastPrompt = resolvedPrompt
         try {
             val status = apiClient.getConfigStatus()
             if (!status.configured) {
@@ -614,7 +727,18 @@ class OverlayService : Service() {
             }
             Log.d(PERF_TAG, "config ok operation=$operation model=${status.model.orEmpty()}")
 
-            if (!ScreenCaptureGateway.isAccessibilityCaptureReady(this)) {
+            when (ScreenAskAccessibilityService.availability(this)) {
+                CaptureAvailability.CONNECTED -> Unit
+                CaptureAvailability.ENABLED_NOT_CONNECTED -> {
+                    showResult(
+                        "服务正在连接",
+                        "无障碍服务刚开启，系统正在连接。",
+                        "请等待片刻后重试；如果持续无法连接，请在系统无障碍设置中关闭再重新开启“屏问”。"
+                    )
+                    setPanelStatus("等待无障碍服务连接", ScreenAskUi.Tone.Warning)
+                    return
+                }
+                CaptureAvailability.DISABLED -> {
                 autoExpandWhenResultReady = true
                 showResult(
                     "出错了",
@@ -623,18 +747,34 @@ class OverlayService : Service() {
                 )
                 setPanelStatus("需要开启无障碍截图服务", ScreenAskUi.Tone.Warning)
                 return
+                }
             }
 
             OverlayAssistCoordinator.startCaptureFlow(
                 context = applicationContext,
                 operation = operation,
                 userPrompt = resolvedPrompt,
-                beforeFullScreenCapture = { hideOverlayForCapture() }
+                beforeFullScreenCapture = { hideOverlayForCapture() },
+                captureScope = captureScope
             )
         } catch (error: Exception) {
             showResult("出错了", "准备失败", error.message.orEmpty())
             setPanelStatus("本次操作失败", ScreenAskUi.Tone.Danger)
         }
+    }
+
+    private fun runFollowUpOperation(prompt: String) {
+        val resolvedPrompt = prompt.ifBlank { return }
+        if (!OverlayAssistCoordinator.hasReusableSession()) {
+            showResult("上下文已失效", "请刷新画面后重新提问。", "屏幕上下文只保存在内存中，服务重启或超过一段时间后会自动清除。")
+            return
+        }
+        lastOperation = AssistOperation.ASK
+        lastPrompt = resolvedPrompt
+        autoExpandWhenResultReady = true
+        hideResult(false)
+        setPanelStatus("正在沿用当前画面...", ScreenAskUi.Tone.Working)
+        OverlayAssistCoordinator.startFollowUpFlow(applicationContext, resolvedPrompt)
     }
 
     private fun expandPanelForProcessing() {
@@ -662,7 +802,12 @@ class OverlayService : Service() {
         }
     }
 
-    private fun showResult(title: String, summary: String, content: String) {
+    private fun showResult(
+        title: String,
+        summary: String,
+        content: String,
+        canContinue: Boolean = false
+    ) {
         val displayContent = content.ifBlank { summary.ifBlank { title } }
         val failed = title.contains("错") ||
             title.contains("失败") ||
@@ -675,6 +820,10 @@ class OverlayService : Service() {
             if (failed) AssistUiState.Error("本次操作失败", displayContent)
             else AssistUiState.Success(displayContent)
         )
+        retryButton?.visibility = if (failed) View.VISIBLE else View.GONE
+        shareButton?.visibility = if (failed) View.GONE else View.VISIBLE
+        refreshButton?.visibility = View.VISIBLE
+        continueButton?.visibility = if (!failed && canContinue) View.VISIBLE else View.GONE
         if (autoExpandWhenResultReady) {
             setPanelWindowState(visible = true, touchable = true, focusable = false)
             repositionPanelForVisibility()
@@ -701,6 +850,48 @@ class OverlayService : Service() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("screenask-overlay-result", text))
         showToast("结果已复制")
+    }
+
+    private fun shareResult() {
+        val text = resultContentText?.text?.toString()?.trim().orEmpty()
+        if (text.isBlank()) {
+            showToast("没有可分享的结果")
+            return
+        }
+        startActivity(
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    }
+
+    private fun retryLastOperation() {
+        if (OverlayAssistCoordinator.hasReusableSession() && lastOperation == AssistOperation.ASK && lastPrompt.isNotBlank()) {
+            runFollowUpOperation(lastPrompt)
+        } else {
+            runOverlayOperation(lastOperation, lastPrompt)
+        }
+    }
+
+    private fun refreshScreen() {
+        OverlayAssistCoordinator.clearSession()
+        runOverlayOperation(lastOperation, lastPrompt)
+    }
+
+    private fun syncProcessingControls(state: AssistUiState) {
+        val processing = state is AssistUiState.Capturing ||
+            state is AssistUiState.Recognizing ||
+            state is AssistUiState.Thinking ||
+            state is AssistUiState.Streaming ||
+            state is AssistUiState.SelectingRegion
+        stopButton?.visibility = if (processing) View.VISIBLE else View.GONE
+        if (processing) {
+            retryButton?.visibility = View.GONE
+            shareButton?.visibility = View.GONE
+            continueButton?.visibility = View.GONE
+        }
     }
 
     private fun setPanelFocusable(focusable: Boolean) {
@@ -934,11 +1125,17 @@ class OverlayService : Service() {
             )
         }
 
-        fun showResult(context: Context, title: String, summary: String, content: String) {
+        fun showResult(
+            context: Context,
+            title: String,
+            summary: String,
+            content: String,
+            canContinue: Boolean = false
+        ) {
             activeInstance?.let { service ->
                 service.mainHandler.post {
                     service.autoExpandWhenResultReady = true
-                    service.showResult(title, summary, content)
+                    service.showResult(title, summary, content, canContinue)
                 }
                 return
             }

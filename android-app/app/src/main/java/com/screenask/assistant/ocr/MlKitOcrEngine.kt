@@ -17,6 +17,18 @@ class MlKitOcrEngine : OcrEngine {
     )
 
     override fun recognize(bitmap: Bitmap, callback: (Result<OcrResult>) -> Unit) {
+        recognize(bitmap, { false }, callback)
+    }
+
+    override fun recognize(
+        bitmap: Bitmap,
+        isCancelled: () -> Boolean,
+        callback: (Result<OcrResult>) -> Unit
+    ) {
+        if (isCancelled()) {
+            callback(Result.failure(OcrCancelledException()))
+            return
+        }
         val startedAtMs = SystemClock.elapsedRealtime()
         val ocrBitmap = buildFastOcrBitmap(bitmap)
         val frameAnalysis = CapturedFrameInspector.inspect(ocrBitmap)
@@ -26,7 +38,12 @@ class MlKitOcrEngine : OcrEngine {
                 "enhance=${frameAnalysis.needsOcrEnhancement} lowQuality=${frameAnalysis.isProbablyLowQualityCapture}"
         )
 
-        recognizeCandidate(ocrBitmap, "original") { originalResult ->
+        recognizeCandidate(ocrBitmap, "original", isCancelled) { originalResult ->
+            if (isCancelled()) {
+                recycleFastOcrBitmap(ocrBitmap, bitmap)
+                callback(Result.failure(OcrCancelledException()))
+                return@recognizeCandidate
+            }
             val originalScore = scoreResult(originalResult)
             if (hasOriginalFastAccept(originalResult, frameAnalysis, originalScore)) {
                 Log.d(PERF_TAG, "ocr fast result accepted score=$originalScore")
@@ -44,8 +61,8 @@ class MlKitOcrEngine : OcrEngine {
             recycleFastOcrBitmap(ocrBitmap, bitmap)
             val fallbackAnalysis =
                 if (ocrBitmap === bitmap) frameAnalysis else CapturedFrameInspector.inspect(bitmap)
-            maybeRunEnhancedPass(bitmap, fallbackAnalysis, originalResult, originalScore) { fullOutcome ->
-                maybeRunTilePass(bitmap, fallbackAnalysis, fullOutcome) { finalOutcome ->
+            maybeRunEnhancedPass(bitmap, fallbackAnalysis, originalResult, originalScore, isCancelled) { fullOutcome ->
+                maybeRunTilePass(bitmap, fallbackAnalysis, fullOutcome, isCancelled) { finalOutcome ->
                     finishRecognition(
                         result = finalizeResult(finalOutcome.result, fallbackAnalysis),
                         source = finalOutcome.source,
@@ -62,8 +79,13 @@ class MlKitOcrEngine : OcrEngine {
         analysis: CapturedFrameAnalysis,
         originalResult: Result<OcrResult>,
         originalScore: Int,
+        isCancelled: () -> Boolean,
         callback: (RecognizeOutcome) -> Unit
     ) {
+        if (isCancelled()) {
+            callback(RecognizeOutcome(Result.failure(OcrCancelledException()), "cancelled"))
+            return
+        }
         if (!shouldTryEnhancedPass(analysis, originalResult, originalScore)) {
             callback(RecognizeOutcome(originalResult, "original"))
             return
@@ -75,7 +97,7 @@ class MlKitOcrEngine : OcrEngine {
             return
         }
 
-        recognizeCandidate(enhancedBitmap, "enhanced") { enhancedResult ->
+        recognizeCandidate(enhancedBitmap, "enhanced", isCancelled) { enhancedResult ->
             val bestResult = chooseBetterResult(originalResult, enhancedResult)
             val chosenSource = if (bestResult == enhancedResult) "enhanced" else "original"
             enhancedBitmap.recycle()
@@ -87,8 +109,13 @@ class MlKitOcrEngine : OcrEngine {
         bitmap: Bitmap,
         analysis: CapturedFrameAnalysis,
         currentBest: RecognizeOutcome,
+        isCancelled: () -> Boolean,
         callback: (RecognizeOutcome) -> Unit
     ) {
+        if (isCancelled()) {
+            callback(RecognizeOutcome(Result.failure(OcrCancelledException()), "cancelled"))
+            return
+        }
         val currentScore = scoreResult(currentBest.result)
         if (hasFastExitText(currentBest.result, analysis, currentScore)) {
             Log.d(PERF_TAG, "ocr tiled pass skipped by fast-exit score=$currentScore")
@@ -111,7 +138,7 @@ class MlKitOcrEngine : OcrEngine {
             "ocr tiled pass started tiles=${tileSpecs.size} source=${bitmap.width}x${bitmap.height} " +
                 "sourceBytes~${bitmap.byteCount}"
         )
-        recognizeTiles(bitmap, tileSpecs, 0, mutableListOf()) { tiledResult ->
+        recognizeTiles(bitmap, tileSpecs, 0, mutableListOf(), isCancelled) { tiledResult ->
             val tiledScore = scoreResult(tiledResult)
             val bestOutcome =
                 if (tiledScore > currentScore) {
@@ -128,8 +155,13 @@ class MlKitOcrEngine : OcrEngine {
         tileSpecs: List<Rect>,
         index: Int,
         recognizedTexts: MutableList<String>,
+        isCancelled: () -> Boolean,
         callback: (Result<OcrResult>) -> Unit
     ) {
+        if (isCancelled()) {
+            callback(Result.failure(OcrCancelledException()))
+            return
+        }
         if (index >= tileSpecs.size) {
             val mergedText = mergeRecognizedTexts(recognizedTexts)
             callback(
@@ -160,7 +192,7 @@ class MlKitOcrEngine : OcrEngine {
             "ocr tile ${index + 1}/${tileSpecs.size} input=${rect.width()}x${rect.height()} " +
                 "prepared=${tile.width}x${tile.height} peakBytes~${sourceBitmap.byteCount + tile.byteCount}"
         )
-        recognizeCandidate(tile, "tile_${index + 1}") { tileResult ->
+        recognizeCandidate(tile, "tile_${index + 1}", isCancelled) { tileResult ->
             if (!tile.isRecycled) tile.recycle()
             Log.d(
                 PERF_TAG,
@@ -177,6 +209,7 @@ class MlKitOcrEngine : OcrEngine {
                 tileSpecs = tileSpecs,
                 index = index + 1,
                 recognizedTexts = recognizedTexts,
+                isCancelled = isCancelled,
                 callback = callback
             )
         }
@@ -200,11 +233,16 @@ class MlKitOcrEngine : OcrEngine {
     private fun recognizeCandidate(
         bitmap: Bitmap,
         source: String,
+        isCancelled: () -> Boolean,
         callback: (Result<OcrResult>) -> Unit
     ) {
         val image = InputImage.fromBitmap(bitmap, 0)
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
+                if (isCancelled()) {
+                    callback(Result.failure(OcrCancelledException()))
+                    return@addOnSuccessListener
+                }
                 val rawText = visionText.text.trim()
                 Log.d(
                     PERF_TAG,
@@ -221,6 +259,10 @@ class MlKitOcrEngine : OcrEngine {
                 )
             }
             .addOnFailureListener { error ->
+                if (isCancelled()) {
+                    callback(Result.failure(OcrCancelledException()))
+                    return@addOnFailureListener
+                }
                 Log.w(PERF_TAG, "ocr $source failed", error)
                 callback(Result.failure(error))
             }

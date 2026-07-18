@@ -29,10 +29,19 @@ object ProviderPromptBuilder {
             )
         }
 
-        return listOf(
-            ProviderMessage(role = "system", textContent = systemPrompt(operation)),
-            userMessage
-        )
+        return buildList {
+            add(ProviderMessage(role = "system", textContent = systemPrompt(operation)))
+            request.conversation.forEach { turn ->
+                add(
+                    ProviderMessage(
+                        role = "user",
+                        textContent = "previous_user_request:\n${turn.userPrompt.trim()}"
+                    )
+                )
+                add(ProviderMessage(role = "assistant", textContent = turn.assistantContent.trim()))
+            }
+            add(userMessage)
+        }
     }
 
     fun operationTitle(operation: AssistOperation): String {
@@ -50,7 +59,8 @@ object ProviderPromptBuilder {
         operation: AssistOperation,
         scene: String,
         model: String,
-        content: String
+        content: String,
+        finishReason: String? = null
     ): AssistResult {
         val trimmed = content.trim()
         return AssistResult(
@@ -62,7 +72,8 @@ object ProviderPromptBuilder {
                 "场景：${scene.ifBlank { "unknown" }}",
                 "模型：$model"
             ),
-            nextAction = "你可以基于同一屏幕继续追问。"
+            nextAction = "你可以基于同一屏幕继续追问。",
+            finishReason = finishReason
         )
     }
 
