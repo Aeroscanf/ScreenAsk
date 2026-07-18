@@ -81,32 +81,12 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ScreenAskUi.install(this)
 
         preferences = AppPreferences(this)
         apiClient = ScreenAskApiClient(preferences)
 
         val dp = resources.displayMetrics.density
-
-        val title = TextView(this).apply {
-            text = "模型设置"
-            textSize = 24f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ScreenAskUi.Ink)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (8 * dp).toInt() }
-        }
-
-        val subtitle = TextView(this).apply {
-            text = "当前版本直接从手机连接模型服务，不再依赖 screenask-server。API Key 会保存在本机，仅用于直连你填写的模型服务。"
-            textSize = 14f
-            setTextColor(ScreenAskUi.Muted)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (20 * dp).toInt() }
-        }
 
         profileNameInput = createInput("配置名称，例如：日常问答", InputType.TYPE_CLASS_TEXT)
         profileSpinner = createSpinner()
@@ -122,87 +102,34 @@ class SettingsActivity : AppCompatActivity() {
             maxLines = 6
         }
         providerPresetSpinner = createSpinner()
-        val inputModeCard = createCard("模型输入方式").apply {
-            addView(createBodyText("自动模式会识别 Qwen3.5、Qwen-VL、Gemini 和 GPT 视觉模型；判断不准时可手动覆盖。"))
-            addView(createInputModeSelector())
-        }
-
-        val quickTipsCard = createCard("直连说明").apply {
-            addView(
-                createBodyText(
-                    "1. 这里填写的是 OpenAI-compatible base URL，例如千问 `https://dashscope.aliyuncs.com/compatible-mode/v1`\n" +
-                        "2. 如果你误填了完整的 `/chat/completions` 路径，App 会自动帮你裁掉\n" +
-                        "3. 手机直连模型时，当前手机或模拟器网络必须能直接访问这个域名\n" +
-                        "4. 如果你用真机调试，模型服务的网络限制、证书和地域可达性都由真机网络决定"
-                )
-            )
-        }
-
         val btnTestConfig = createButton("测试配置", false) { testConfig() }
         val btnSaveConfig = createButton("保存配置", true) { saveConfig() }
 
-        val profileCard = createCard("模型配置档案").apply {
-            addView(createBodyText("每个档案独立保存服务地址、API Key、模型和输入方式。操作未单独分配时会跟随当前档案。"))
-            addView(createFieldLabel("当前档案"))
-            addView(profileSpinner)
-            addView(profileNameInput)
-            addView(createButton("新建配置", false) { beginNewProfile() })
-            addView(createButton("分配各操作使用的配置", false) { showOperationBindings() })
-        }
-
-        val privacyCard = createCard("翻译与隐私").apply {
-            addView(createBodyText("翻译默认输出中文。敏感应用名单中的包名不会被截图、识别或发送给模型。"))
-            addView(translationTargetInput)
-            addView(blockedPackagesInput)
-            addView(createButton("调整悬浮窗快捷操作", false) { showQuickActionOrdering() })
-        }
-
-        val presetCard = createCard("API 预设").apply {
-            addView(createBodyText("选择不同厂商或地域后，只会自动填入对应 base URL。模型名称按账号可用模型手动填写，保存后下次会自动读取。"))
-            addView(createFieldLabel("API 类型"))
-            addView(providerPresetSpinner)
-        }
-
-        val btnApplyCurrentPreset = createButton("应用当前 base URL 预设", false) { applyCurrentProviderPreset(requestFocus = true) }
-
-        val rowContainer = LinearLayout(this).apply {
+        val buttonRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
 
-            val btnRefresh = createButton("刷新", false) { loadConfigStatus() }
-            btnRefresh.layoutParams = LinearLayout.LayoutParams(
+            btnTestConfig.layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 1f
-            )
-
-            val btnDelete = createButton("删除", false) { deleteConfig() }
-            ScreenAskUi.applyButtonStyle(btnDelete, ScreenAskUi.ButtonStyle.Danger)
-            btnDelete.layoutParams = LinearLayout.LayoutParams(
+            ).apply { marginEnd = (4 * dp).toInt() }
+            btnSaveConfig.layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 1f
             ).apply { marginStart = (8 * dp).toInt() }
-
-            addView(btnRefresh)
-            addView(btnDelete)
+            addView(btnTestConfig)
+            addView(btnSaveConfig)
         }
 
         statusText = createBodyText("状态：待命").apply {
             setTextColor(ScreenAskUi.Muted)
         }
-
-        val statusCard = createCard("当前状态").apply {
-            addView(statusText)
-        }
-
         diagnosticsText = createBodyText("正在准备诊断信息...")
-        val diagnosticsCard = createCard("连接诊断").apply {
-            addView(diagnosticsText)
-        }
 
         providerBaseUrlInput.setText(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
         modelInput.setText(AppPreferences.DEFAULT_PROVIDER_MODEL)
@@ -212,33 +139,103 @@ class SettingsActivity : AppCompatActivity() {
         configureProfileControls()
         syncPresetSelection(AppPreferences.DEFAULT_PROVIDER_BASE_URL)
 
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(ScreenAskUi.Page)
-            val padding = (24 * dp).toInt()
-            setPadding(padding, padding, padding, padding)
-
-            addView(title)
-            addView(subtitle)
-            addView(quickTipsCard)
-            addView(profileCard)
-            addView(presetCard)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(ScreenAskUi.title(this@SettingsActivity, "模型设置", 26f).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(ScreenAskUi.button(this@SettingsActivity, "关闭", ScreenAskUi.ButtonStyle.Quiet) { finish() })
+        }
+        val subtitle = createBodyText("直接连接你的模型服务。模型名称由你手动输入，已保存的 API Key 可以留空。")
+        val basicCard = createCard("连接信息").apply {
+            addView(createBodyText("先完成这三项，其他能力都可以之后再调。"))
+            addView(createFieldLabel("服务地址"))
+            addView(providerPresetSpinner)
             addView(providerBaseUrlInput)
+            addView(createFieldLabel("API Key"))
             addView(apiKeyInput)
+            addView(createFieldLabel("模型名称"))
             addView(modelInput)
-            addView(inputModeCard)
-            addView(privacyCard)
-            addView(btnApplyCurrentPreset)
-            addView(btnTestConfig)
-            addView(btnSaveConfig)
-            addView(rowContainer)
-            addView(statusCard)
-            addView(diagnosticsCard)
+            addView(buttonRow)
+            addView(statusText)
+        }
+
+        val advancedContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(ScreenAskUi.divider(this@SettingsActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (1 * dp).toInt()
+                ).apply { topMargin = (8 * dp).toInt(); bottomMargin = (20 * dp).toInt() }
+            })
+            addView(ScreenAskUi.sectionTitle(this@SettingsActivity, "配置档案").apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = (8 * dp).toInt() }
+            })
+            addView(profileSpinner)
+            addView(profileNameInput)
+            addView(createButton("新建配置", false) { beginNewProfile() })
+            addView(createButton("分配各操作使用的配置", false) { showOperationBindings() })
+
+            addView(ScreenAskUi.sectionTitle(this@SettingsActivity, "输入方式").apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (12 * dp).toInt(); bottomMargin = (8 * dp).toInt() }
+            })
+            addView(createBodyText("默认自动判断；遇到特殊模型时可在这里手动覆盖。"))
+            addView(createInputModeSelector())
+
+            addView(ScreenAskUi.sectionTitle(this@SettingsActivity, "翻译与隐私").apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (16 * dp).toInt(); bottomMargin = (8 * dp).toInt() }
+            })
+            addView(translationTargetInput)
+            addView(blockedPackagesInput)
+            addView(createButton("调整悬浮窗快捷操作", false) { showQuickActionOrdering() })
+
+            addView(ScreenAskUi.sectionTitle(this@SettingsActivity, "连接诊断").apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (16 * dp).toInt(); bottomMargin = (8 * dp).toInt() }
+            })
+            addView(diagnosticsText)
+            addView(createButton("刷新配置", false) { loadConfigStatus() })
+            addView(createButton("删除当前配置", false) { deleteConfig() }.apply {
+                ScreenAskUi.applyButtonStyle(this, ScreenAskUi.ButtonStyle.Danger)
+            })
+        }
+        lateinit var advancedToggle: Button
+        advancedToggle = ScreenAskUi.button(this, "显示高级设置", ScreenAskUi.ButtonStyle.Quiet) {
+            val show = advancedContent.visibility != View.VISIBLE
+            advancedContent.visibility = if (show) View.VISIBLE else View.GONE
+            advancedToggle.text = if (show) "收起高级设置" else "显示高级设置"
+        }
+
+        val content = ScreenAskUi.pageContainer(this, 20).apply {
+            addView(header)
+            addView(subtitle.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (8 * dp).toInt(); bottomMargin = (22 * dp).toInt() }
+            })
+            addView(basicCard)
+            addView(advancedToggle)
+            addView(advancedContent)
         }
 
         setContentView(
             ScrollView(this).apply {
                 setBackgroundColor(ScreenAskUi.Page)
+                isFillViewport = true
                 addView(content)
             }
         )

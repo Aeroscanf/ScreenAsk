@@ -8,6 +8,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Display
@@ -177,6 +180,8 @@ class ScreenAskAccessibilityService : AccessibilityService() {
     companion object {
         private const val PERF_TAG = "ScreenAskPerf"
         private const val MAX_TEXT_NODES = 500
+        private const val CONNECTION_WAIT_TIMEOUT_MS = 2_000L
+        private const val CONNECTION_POLL_INTERVAL_MS = 100L
 
         @Volatile
         private var activeService: ScreenAskAccessibilityService? = null
@@ -210,12 +215,50 @@ class ScreenAskAccessibilityService : AccessibilityService() {
         fun availability(context: Context): CaptureAvailability {
             return when {
                 isConnected() -> CaptureAvailability.CONNECTED
-                isEnabledInSettings(context) -> CaptureAvailability.ENABLED_NOT_CONNECTED
+                isEnabledInSettings(context) -> CaptureAvailability.ENABLED_CONNECTING
                 else -> CaptureAvailability.DISABLED
             }
         }
 
         fun isReady(context: Context): Boolean = availability(context) == CaptureAvailability.CONNECTED
+
+        fun isEnabledOrConnecting(context: Context): Boolean =
+            availability(context) != CaptureAvailability.DISABLED
+
+        /** Wait briefly for the system-managed service binding after process recreation. */
+        fun awaitConnection(
+            context: Context,
+            timeoutMs: Long = CONNECTION_WAIT_TIMEOUT_MS,
+            callback: (ScreenAskAccessibilityService?) -> Unit
+        ) {
+            val appContext = context.applicationContext
+            val connected = active()
+            if (connected != null) {
+                callback(connected)
+                return
+            }
+            if (!isEnabledInSettings(appContext)) {
+                callback(null)
+                return
+            }
+
+            val deadlineMs = SystemClock.elapsedRealtime() + timeoutMs
+            val handler = Handler(Looper.getMainLooper())
+            val poll = object : Runnable {
+                override fun run() {
+                    active()?.let {
+                        callback(it)
+                        return
+                    }
+                    if (!isEnabledInSettings(appContext) || SystemClock.elapsedRealtime() >= deadlineMs) {
+                        callback(null)
+                        return
+                    }
+                    handler.postDelayed(this, CONNECTION_POLL_INTERVAL_MS)
+                }
+            }
+            handler.post(poll)
+        }
 
         fun describeScreenshotFailure(errorCode: Int): String {
             return when (errorCode) {
@@ -246,6 +289,6 @@ class ScreenAskAccessibilityService : AccessibilityService() {
 
 enum class CaptureAvailability {
     CONNECTED,
-    ENABLED_NOT_CONNECTED,
+    ENABLED_CONNECTING,
     DISABLED
 }

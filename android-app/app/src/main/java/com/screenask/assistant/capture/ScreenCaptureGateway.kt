@@ -13,7 +13,7 @@ object ScreenCaptureGateway {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun isAccessibilityCaptureReady(context: Context): Boolean {
-        return ScreenAskAccessibilityService.isReady(context)
+        return ScreenAskAccessibilityService.isEnabledOrConnecting(context)
     }
 
     fun capture(
@@ -23,16 +23,58 @@ object ScreenCaptureGateway {
     ) {
         val appContext = context.applicationContext
         val startedAtMs = SystemClock.elapsedRealtime()
-        val service = ScreenAskAccessibilityService.active()
-        if (service == null) {
-            callback(
-                Result.failure(
-                    IllegalStateException("请先在系统无障碍设置中开启“屏问”，用于快速截取当前屏幕。")
+        when (ScreenAskAccessibilityService.availability(appContext)) {
+            CaptureAvailability.DISABLED -> {
+                callback(
+                    Result.failure(
+                        IllegalStateException("请先在系统无障碍设置中开启“屏问”，用于快速截取当前屏幕。")
+                    )
                 )
-            )
-            return
+                return
+            }
+
+            CaptureAvailability.ENABLED_CONNECTING -> {
+                Log.d(PERF_TAG, "accessibility enabled; waiting for service connection")
+                ScreenAskAccessibilityService.awaitConnection(appContext) { connectedService ->
+                    if (connectedService == null) {
+                        callback(
+                            Result.failure(
+                                IllegalStateException(
+                                    "无障碍截图服务已开启，但系统尚未完成连接。请稍候两秒后重试；无需重新开启。"
+                                )
+                            )
+                        )
+                    } else {
+                        captureWithService(
+                            appContext,
+                            connectedService,
+                            beforeFullScreenCapture,
+                            startedAtMs,
+                            callback
+                        )
+                    }
+                }
+                return
+            }
+
+            CaptureAvailability.CONNECTED -> Unit
         }
 
+        val service = ScreenAskAccessibilityService.active()
+            ?: run {
+                callback(Result.failure(IllegalStateException("无障碍截图服务正在重连，请稍后重试。")))
+                return
+            }
+        captureWithService(appContext, service, beforeFullScreenCapture, startedAtMs, callback)
+    }
+
+    private fun captureWithService(
+        appContext: Context,
+        service: ScreenAskAccessibilityService,
+        beforeFullScreenCapture: (() -> Unit)?,
+        startedAtMs: Long,
+        callback: (Result<Bitmap>) -> Unit
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val windowId = service.findBestTargetWindowId(appContext.packageName)
             if (windowId != null) {

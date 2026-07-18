@@ -30,6 +30,7 @@ class OverlayComposerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ScreenAskUi.install(this)
 
         preferences = AppPreferences(this)
         val dp = resources.displayMetrics.density

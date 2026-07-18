@@ -14,6 +14,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -27,6 +28,7 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
@@ -91,6 +93,7 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ScreenAskUi.install(this)
         activeInstance = this
         preferences = AppPreferences(this)
         apiClient = ScreenAskApiClient(preferences)
@@ -105,7 +108,7 @@ class OverlayService : Service() {
                 START_NOT_STICKY
             }
 
-            ACTION_START, ACTION_REVEAL_OVERLAY, ACTION_RUN_OPERATION, ACTION_RUN_TEXT_OPERATION, ACTION_SHOW_RESULT, ACTION_SHOW_ERROR, null -> {
+            ACTION_START, ACTION_REVEAL_OVERLAY, ACTION_RUN_OPERATION, ACTION_RUN_TEXT_OPERATION, ACTION_RUN_IMAGE_OPERATION, ACTION_SHOW_RESULT, ACTION_SHOW_ERROR, null -> {
                 if (!Settings.canDrawOverlays(this)) {
                     showToast(getString(R.string.action_open_overlay_settings))
                     stopSelf()
@@ -135,6 +138,19 @@ class OverlayService : Service() {
                                     prompt = intent.getStringExtra(EXTRA_USER_PROMPT).orEmpty(),
                                     selectedText = intent.getStringExtra(EXTRA_SELECTED_TEXT).orEmpty()
                                 )
+                            }
+                        }
+
+                        ACTION_RUN_IMAGE_OPERATION -> {
+                            revealOverlayUi()
+                            parseRequestedOperation(intent)?.let { operation ->
+                                intent.getStringExtra(EXTRA_IMAGE_URI)?.let { uriValue ->
+                                    runSharedImageOperation(
+                                        operation = operation,
+                                        prompt = intent.getStringExtra(EXTRA_USER_PROMPT).orEmpty(),
+                                        imageUri = Uri.parse(uriValue)
+                                    )
+                                }
                             }
                         }
 
@@ -213,13 +229,14 @@ class OverlayService : Service() {
         val metrics = resources.displayMetrics
         val density = metrics.density
         val margin = safeHorizontalMargin()
-        val bubbleSize = (56 * density).toInt()
-        val panelWidth = (metrics.widthPixels * 0.62f).toInt()
-            .coerceAtLeast((328 * density).toInt())
+        val bubbleSize = (52 * density).toInt()
+        val panelWidth = (metrics.widthPixels * 0.88f).toInt()
+            .coerceAtLeast((300 * density).toInt())
+            .coerceAtMost((420 * density).toInt())
             .coerceAtMost(metrics.widthPixels - margin * 2)
-        val panelHeight = (metrics.heightPixels * 0.62f).toInt()
-            .coerceAtLeast((380 * density).toInt())
-            .coerceAtMost(metrics.heightPixels - margin * 2)
+        val panelHeight = (metrics.heightPixels * 0.68f).toInt()
+            .coerceAtLeast((360 * density).toInt())
+            .coerceAtMost(metrics.heightPixels - safeTopMargin() - safeBottomMargin())
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -277,29 +294,45 @@ class OverlayService : Service() {
 
     private fun createBubbleView(): View {
         val dp = resources.displayMetrics.density
-        val size = (56 * dp).toInt()
+        val size = (52 * dp).toInt()
+        val bubble = FrameLayout(this).apply {
+            contentDescription = "屏问悬浮球"
+        }
         val button = Button(this).apply {
             text = "问"
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(ScreenAskUi.FloatingText)
             minWidth = 0
             minimumWidth = size
             minimumHeight = size
             setPadding(0, 0, 0, 0)
-            contentDescription = "屏问悬浮球"
+            background = ScreenAskUi.background(
+                this@OverlayService,
+                ScreenAskUi.Floating,
+                999,
+                ScreenAskUi.Surface,
+                1,
+                GradientDrawable.OVAL
+            )
+            elevation = 8 * dp
+        }
+        bubble.addView(button, FrameLayout.LayoutParams(size, size))
+        bubble.addView(View(this).apply {
             background = ScreenAskUi.background(
                 this@OverlayService,
                 ScreenAskUi.Primary,
                 999,
-                Color.WHITE,
+                ScreenAskUi.Surface,
                 2,
                 GradientDrawable.OVAL
             )
-            elevation = 10 * dp
-            setOnClickListener { togglePanel() }
-        }
-        button.setOnTouchListener(object : View.OnTouchListener {
+        }, FrameLayout.LayoutParams((12 * dp).toInt(), (12 * dp).toInt(), Gravity.BOTTOM or Gravity.END).apply {
+            rightMargin = (1 * dp).toInt()
+            bottomMargin = (1 * dp).toInt()
+        })
+        bubble.setOnClickListener { togglePanel() }
+        bubble.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
             private var initialTouchX = 0f
@@ -341,7 +374,7 @@ class OverlayService : Service() {
                 return false
             }
         })
-        return button
+        return bubble
     }
     private fun createPanelView(): View {
         val dp = resources.displayMetrics.density
@@ -587,51 +620,17 @@ class OverlayService : Service() {
         val copyButton = createSmallButton(getString(R.string.action_copy_result)) { copyResultToClipboard() }
         copyResultButton = copyButton
         val followUp = createSmallButton("继续提问") { openComposer(AssistOperation.ASK, reuseSession = true) }
-        val hide = createSmallButton("收起") { hideResult() }
+        lateinit var more: Button
+        more = createSmallButton("更多") { showResultActions(more) }
         copyButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (5 * dp).toInt() }
         followUp.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = (5 * dp).toInt()
             marginEnd = (5 * dp).toInt()
         }
-        hide.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (5 * dp).toInt() }
+        more.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (5 * dp).toInt() }
         row.addView(copyButton)
         row.addView(followUp)
-        row.addView(hide)
-        val secondaryRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (4 * dp).toInt()
-            }
-        }
-        val retry = createSmallButton("重试") { retryLastOperation() }.also {
-            it.visibility = View.GONE
-            retryButton = it
-        }
-        val share = createSmallButton("分享") { shareResult() }.also {
-            it.visibility = View.GONE
-            shareButton = it
-        }
-        val refresh = createSmallButton("刷新画面") { refreshScreen() }.also { refreshButton = it }
-        val continueGeneration = createSmallButton("继续生成") {
-            runFollowUpOperation("请从上一段中断处继续生成，不要重复已有内容。")
-        }.also {
-            it.visibility = View.GONE
-            continueButton = it
-        }
-        retry.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (3 * dp).toInt() }
-        share.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = (2 * dp).toInt()
-            marginEnd = (2 * dp).toInt()
-        }
-        refresh.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = (2 * dp).toInt()
-            marginEnd = (2 * dp).toInt()
-        }
-        continueGeneration.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (3 * dp).toInt() }
-        secondaryRow.addView(retry)
-        secondaryRow.addView(share)
-        secondaryRow.addView(refresh)
-        secondaryRow.addView(continueGeneration)
+        row.addView(more)
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = (16 * dp).toInt() }
@@ -640,7 +639,32 @@ class OverlayService : Service() {
             })
             addView(scroll)
             addView(row)
-            addView(secondaryRow)
+        }
+    }
+
+    private fun showResultActions(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add("刷新画面").setOnMenuItemClickListener {
+                refreshScreen()
+                true
+            }
+            menu.add("重试上次操作").setOnMenuItemClickListener {
+                retryLastOperation()
+                true
+            }
+            menu.add("继续生成").setOnMenuItemClickListener {
+                runFollowUpOperation("请从上一段中断处继续生成，不要重复已有内容。")
+                true
+            }
+            menu.add("分享结果").setOnMenuItemClickListener {
+                shareResult()
+                true
+            }
+            menu.add("收起面板").setOnMenuItemClickListener {
+                collapsePanel()
+                true
+            }
+            show()
         }
     }
     private fun attachPanelDragHandler(dragHandle: View) {
@@ -765,15 +789,8 @@ class OverlayService : Service() {
 
             when (ScreenAskAccessibilityService.availability(this)) {
                 CaptureAvailability.CONNECTED -> Unit
-                CaptureAvailability.ENABLED_NOT_CONNECTED -> {
-                    showResult(
-                        "服务正在连接",
-                        "无障碍服务刚开启，系统正在连接。",
-                        "请等待片刻后重试；如果持续无法连接，请在系统无障碍设置中关闭再重新开启“屏问”。"
-                    )
-                    setPanelStatus("等待无障碍服务连接", ScreenAskUi.Tone.Warning)
-                    return
-                }
+                CaptureAvailability.ENABLED_CONNECTING ->
+                    setPanelStatus("无障碍服务正在自动连接...", ScreenAskUi.Tone.Working)
                 CaptureAvailability.DISABLED -> {
                 autoExpandWhenResultReady = true
                 showResult(
@@ -822,6 +839,26 @@ class OverlayService : Service() {
         }
         setPanelStatus("正在分析选中文本...", ScreenAskUi.Tone.Working)
         OverlayAssistCoordinator.startTextFlow(applicationContext, operation, prompt, text)
+    }
+
+    private fun runSharedImageOperation(
+        operation: AssistOperation,
+        prompt: String,
+        imageUri: Uri
+    ) {
+        OverlayAssistCoordinator.resetUiState()
+        autoExpandWhenResultReady = true
+        hideResult(false)
+        lastOperation = operation
+        lastPrompt = prompt.ifBlank { defaultPromptFor(operation) }
+        val status = apiClient.getConfigStatusForOperation(operation)
+        if (!status.configured) {
+            showResult("出错了", "未找到模型配置", "请先前往设置页保存或绑定可用的模型配置。")
+            setPanelStatus("请先完成模型配置", ScreenAskUi.Tone.Warning)
+            return
+        }
+        setPanelStatus("正在读取共享图片...", ScreenAskUi.Tone.Working)
+        OverlayAssistCoordinator.startImageFlow(applicationContext, operation, prompt, imageUri)
     }
 
     private fun runFollowUpOperation(prompt: String) {
@@ -1153,11 +1190,13 @@ class OverlayService : Service() {
         const val ACTION_REVEAL_OVERLAY = "com.screenask.assistant.overlay.REVEAL_OVERLAY"
         const val ACTION_RUN_OPERATION = "com.screenask.assistant.overlay.RUN_OPERATION"
         const val ACTION_RUN_TEXT_OPERATION = "com.screenask.assistant.overlay.RUN_TEXT_OPERATION"
+        const val ACTION_RUN_IMAGE_OPERATION = "com.screenask.assistant.overlay.RUN_IMAGE_OPERATION"
         const val ACTION_SHOW_RESULT = "com.screenask.assistant.overlay.SHOW_RESULT"
         const val ACTION_SHOW_ERROR = "com.screenask.assistant.overlay.SHOW_ERROR"
         private const val EXTRA_OPERATION_NAME = "extra_operation_name"
         private const val EXTRA_USER_PROMPT = "extra_user_prompt"
         private const val EXTRA_SELECTED_TEXT = "extra_selected_text"
+        private const val EXTRA_IMAGE_URI = "extra_image_uri"
         private const val EXTRA_RESULT_TITLE = "extra_result_title"
         private const val EXTRA_RESULT_SUMMARY = "extra_result_summary"
         private const val EXTRA_RESULT_CONTENT = "extra_result_content"
@@ -1201,6 +1240,24 @@ class OverlayService : Service() {
                     putExtra(EXTRA_OPERATION_NAME, operation.name)
                     putExtra(EXTRA_SELECTED_TEXT, selectedText)
                     putExtra(EXTRA_USER_PROMPT, userPrompt)
+                }
+            )
+        }
+
+        fun runImageOperation(
+            context: Context,
+            operation: AssistOperation,
+            imageUri: Uri,
+            userPrompt: String = ""
+        ) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, OverlayService::class.java).apply {
+                    action = ACTION_RUN_IMAGE_OPERATION
+                    putExtra(EXTRA_OPERATION_NAME, operation.name)
+                    putExtra(EXTRA_IMAGE_URI, imageUri.toString())
+                    putExtra(EXTRA_USER_PROMPT, userPrompt)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             )
         }

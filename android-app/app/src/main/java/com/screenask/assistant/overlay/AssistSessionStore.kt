@@ -14,7 +14,8 @@ data class ScreenContext(
     enum class Source {
         ACCESSIBILITY_TEXT,
         OCR,
-        VISION
+        VISION,
+        SHARED_IMAGE
     }
 }
 

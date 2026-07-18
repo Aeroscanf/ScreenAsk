@@ -16,7 +16,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.screenask.assistant.ai.AssistOperation
+import com.screenask.assistant.capture.CaptureAvailability
 import com.screenask.assistant.capture.ScreenCaptureGateway
+import com.screenask.assistant.capture.ScreenAskAccessibilityService
 import com.screenask.assistant.ui.ScreenAskUi
 
 class OverlayActionActivity : AppCompatActivity() {
@@ -25,6 +27,7 @@ class OverlayActionActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ScreenAskUi.install(this)
         overridePendingTransition(0, 0)
         showFallbackControls()
     }
@@ -121,7 +124,7 @@ class OverlayActionActivity : AppCompatActivity() {
             hideControlsForOverlay()
         }
 
-        val accessibilityButton = createButton("开启无障碍截图服务", false) {
+        val accessibilityButton = createButton("无障碍截图设置", false) {
             openAccessibilitySettings()
         }
 
@@ -165,6 +168,9 @@ class OverlayActionActivity : AppCompatActivity() {
 
     private fun ensureAccessibilityReady(): Boolean {
         if (ScreenCaptureGateway.isAccessibilityCaptureReady(this)) {
+            if (ScreenAskAccessibilityService.availability(this) == CaptureAvailability.ENABLED_CONNECTING) {
+                statusText?.text = "无障碍服务已开启，正在自动连接..."
+            }
             return true
         }
         statusText?.text = "请先在系统无障碍设置中开启“屏问”，再分析当前屏幕。"
@@ -173,12 +179,11 @@ class OverlayActionActivity : AppCompatActivity() {
     }
 
     private fun refreshStatus() {
-        statusText?.text =
-            if (ScreenCaptureGateway.isAccessibilityCaptureReady(this)) {
-                "无障碍截图服务已开启，可直接提问、翻译或显示悬浮球。"
-            } else {
-                "当前还没有开启无障碍截图服务，请先点“开启无障碍截图服务”。"
-            }
+        statusText?.text = when (ScreenAskAccessibilityService.availability(this)) {
+            CaptureAvailability.CONNECTED -> "无障碍截图服务已连接，可直接提问、翻译或显示悬浮球。"
+            CaptureAvailability.ENABLED_CONNECTING -> "无障碍服务已在系统中开启，屏问正在自动连接。"
+            CaptureAvailability.DISABLED -> "当前还没有开启无障碍截图服务，请先点“无障碍截图设置”。"
+        }
     }
 
     private fun openAccessibilitySettings() {

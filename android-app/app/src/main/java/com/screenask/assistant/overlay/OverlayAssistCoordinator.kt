@@ -2,6 +2,8 @@ package com.screenask.assistant.overlay
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -183,6 +185,35 @@ object OverlayAssistCoordinator {
         )
     }
 
+    /** Reads a user-shared image in memory, then follows the normal vision-or-OCR route. */
+    fun startImageFlow(
+        context: Context,
+        operation: AssistOperation,
+        userPrompt: String,
+        imageUri: Uri
+    ) {
+        val appContext = context.applicationContext
+        val job = beginJob()
+        updateState(AssistUiState.Capturing("正在读取共享图片..."))
+        logPerf(job, "shared image flow started operation=$operation")
+        job.imageFuture = imageExecutor.submit {
+            val result = runCatching { decodeSharedImage(appContext, imageUri) }
+            val bitmap = result.getOrNull()
+            if (!isCurrent(job)) {
+                bitmap?.recycle()
+                return@submit
+            }
+            handleCapturedBitmap(
+                context = appContext,
+                job = job,
+                operation = operation,
+                userPrompt = userPrompt,
+                result = result,
+                visualSource = ScreenContext.Source.SHARED_IMAGE
+            )
+        }
+    }
+
     fun startFollowUpFlow(context: Context, userPrompt: String) {
         val appContext = context.applicationContext
         val session = AssistSessionStore.current()
@@ -248,7 +279,8 @@ object OverlayAssistCoordinator {
         job: AssistJob,
         operation: AssistOperation,
         userPrompt: String,
-        result: Result<Bitmap>
+        result: Result<Bitmap>,
+        visualSource: ScreenContext.Source = ScreenContext.Source.VISION
     ) {
         val bitmap = result.getOrElse { error ->
             if (error is RegionSelectionCancelledException) {
@@ -271,7 +303,7 @@ object OverlayAssistCoordinator {
             preferences.getModelInputModeForOperation(operation)
         )
         if (modelAcceptsScreenshot) {
-            submitVisualAssist(context, job, operation, userPrompt, bitmap)
+            submitVisualAssist(context, job, operation, userPrompt, bitmap, visualSource)
             return
         }
 
@@ -317,7 +349,8 @@ object OverlayAssistCoordinator {
         job: AssistJob,
         operation: AssistOperation,
         userPrompt: String,
-        bitmap: Bitmap
+        bitmap: Bitmap,
+        source: ScreenContext.Source
     ) {
         updateState(AssistUiState.Capturing("正在发送高清截图给模型..."))
         val encodeStartedAtMs = SystemClock.elapsedRealtime()
@@ -345,9 +378,35 @@ object OverlayAssistCoordinator {
                     rawText = "",
                     scene = "image_only",
                     screenshotDataUrl = dataUrl,
-                    source = ScreenContext.Source.VISION
+                    source = source
                 )
             )
+        }
+    }
+
+    private fun decodeSharedImage(context: Context, imageUri: Uri): Bitmap {
+        val resolver = context.contentResolver
+        val mimeType = resolver.getType(imageUri).orEmpty()
+        require(mimeType.isBlank() || mimeType.startsWith("image/", ignoreCase = true)) {
+            "共享内容不是图片。"
+        }
+        resolver.openAssetFileDescriptor(imageUri, "r")?.use { descriptor ->
+            if (descriptor.length > MAX_SHARED_IMAGE_BYTES) {
+                throw IllegalArgumentException("共享图片过大，请选择小于 15 MB 的图片。")
+            }
+        }
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, imageUri)) { decoder, info, _ ->
+            val width = info.size.width
+            val height = info.size.height
+            val longest = maxOf(width, height)
+            if (longest > MAX_SHARED_IMAGE_EDGE) {
+                val scale = MAX_SHARED_IMAGE_EDGE.toFloat() / longest
+                decoder.setTargetSize(
+                    (width * scale).toInt().coerceAtLeast(1),
+                    (height * scale).toInt().coerceAtLeast(1)
+                )
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
     }
 
@@ -369,6 +428,7 @@ object OverlayAssistCoordinator {
                     ?: "来源：页面文字"
                 ScreenContext.Source.OCR -> "来源：屏幕文字识别"
                 ScreenContext.Source.VISION -> "来源：高清屏幕截图"
+                ScreenContext.Source.SHARED_IMAGE -> "来源：共享图片"
             }
         )
         updateState(AssistUiState.Streaming("正在请求模型回答..."))
@@ -557,5 +617,7 @@ object OverlayAssistCoordinator {
 
     private const val PERF_TAG = "ScreenAskPerf"
     private const val MAX_FAILURE_TEXT_LENGTH = 4000
+    private const val MAX_SHARED_IMAGE_BYTES = 15L * 1024L * 1024L
+    private const val MAX_SHARED_IMAGE_EDGE = 2560
     private const val STREAM_UI_UPDATE_INTERVAL_MS = 90L
 }

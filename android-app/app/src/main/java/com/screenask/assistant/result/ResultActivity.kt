@@ -19,6 +19,7 @@ import com.screenask.assistant.ui.ScreenAskUi
 class ResultActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ScreenAskUi.install(this)
 
         val dp = resources.displayMetrics.density
 

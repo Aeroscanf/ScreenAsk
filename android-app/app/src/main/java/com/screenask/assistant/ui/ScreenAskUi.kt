@@ -1,6 +1,7 @@
 package com.screenask.assistant.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -12,43 +13,104 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 
+/** Lightweight, system-theme-aware tokens shared by the View-based UI. */
 object ScreenAskUi {
-    val Ink = Color.parseColor("#10201F")
-    val Muted = Color.parseColor("#667472")
-    val Subtle = Color.parseColor("#8A9694")
-    val Primary = Color.parseColor("#0F766E")
-    val PrimaryDark = Color.parseColor("#115E59")
-    val PrimarySoft = Color.parseColor("#DDF3EF")
-    val Accent = Color.parseColor("#2563EB")
-    val Page = Color.parseColor("#F6F8F7")
-    val Surface = Color.WHITE
-    val SurfaceSoft = Color.parseColor("#F0F5F4")
-    val Border = Color.parseColor("#DDE6E4")
-    val Danger = Color.parseColor("#B42318")
-    val DangerSoft = Color.parseColor("#FEEDEC")
-    val Warning = Color.parseColor("#A15C07")
-    val WarningSoft = Color.parseColor("#FFF5DA")
-    val Success = Color.parseColor("#147A4A")
-    val SuccessSoft = Color.parseColor("#E2F6EA")
+    private data class Palette(
+        val ink: Int,
+        val muted: Int,
+        val subtle: Int,
+        val primary: Int,
+        val primaryDark: Int,
+        val primarySoft: Int,
+        val accent: Int,
+        val page: Int,
+        val surface: Int,
+        val surfaceSoft: Int,
+        val border: Int,
+        val danger: Int,
+        val dangerSoft: Int,
+        val warning: Int,
+        val warningSoft: Int,
+        val success: Int,
+        val successSoft: Int
+    )
 
-    enum class ButtonStyle {
-        Primary,
-        Secondary,
-        Quiet,
-        Danger
+    private val light = Palette(
+        ink = Color.parseColor("#0D0D0D"),
+        muted = Color.parseColor("#6B6B6B"),
+        subtle = Color.parseColor("#8E8E8E"),
+        primary = Color.parseColor("#10A37F"),
+        primaryDark = Color.parseColor("#0B8265"),
+        primarySoft = Color.parseColor("#DDF6EF"),
+        accent = Color.parseColor("#0B57D0"),
+        page = Color.parseColor("#F7F7F8"),
+        surface = Color.WHITE,
+        surfaceSoft = Color.parseColor("#F0F0F0"),
+        border = Color.parseColor("#E5E5E5"),
+        danger = Color.parseColor("#B42318"),
+        dangerSoft = Color.parseColor("#FDECEC"),
+        warning = Color.parseColor("#9A6700"),
+        warningSoft = Color.parseColor("#FFF4D6"),
+        success = Color.parseColor("#087B5B"),
+        successSoft = Color.parseColor("#DDF6EF")
+    )
+
+    private val dark = Palette(
+        ink = Color.parseColor("#ECECEC"),
+        muted = Color.parseColor("#B4B4B4"),
+        subtle = Color.parseColor("#929292"),
+        primary = Color.parseColor("#10A37F"),
+        primaryDark = Color.parseColor("#6FE0C1"),
+        primarySoft = Color.parseColor("#173F36"),
+        accent = Color.parseColor("#8AB4F8"),
+        page = Color.parseColor("#212121"),
+        surface = Color.parseColor("#2F2F2F"),
+        surfaceSoft = Color.parseColor("#383838"),
+        border = Color.parseColor("#424242"),
+        danger = Color.parseColor("#FF8A80"),
+        dangerSoft = Color.parseColor("#4A2927"),
+        warning = Color.parseColor("#F4D06F"),
+        warningSoft = Color.parseColor("#4A3A1C"),
+        success = Color.parseColor("#72E0B8"),
+        successSoft = Color.parseColor("#173F36")
+    )
+
+    @Volatile
+    private var darkMode = false
+
+    fun install(context: Context) {
+        darkMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
     }
 
-    enum class Tone {
-        Neutral,
-        Success,
-        Warning,
-        Danger,
-        Working
-    }
+    private val palette: Palette
+        get() = if (darkMode) dark else light
 
-    fun dp(context: Context, value: Int): Int {
-        return (value * context.resources.displayMetrics.density).toInt()
-    }
+    val Ink: Int get() = palette.ink
+    val Muted: Int get() = palette.muted
+    val Subtle: Int get() = palette.subtle
+    val Primary: Int get() = palette.primary
+    val PrimaryDark: Int get() = palette.primaryDark
+    val PrimarySoft: Int get() = palette.primarySoft
+    val Accent: Int get() = palette.accent
+    val Page: Int get() = palette.page
+    val Surface: Int get() = palette.surface
+    val SurfaceSoft: Int get() = palette.surfaceSoft
+    val Border: Int get() = palette.border
+    val Danger: Int get() = palette.danger
+    val DangerSoft: Int get() = palette.dangerSoft
+    val Warning: Int get() = palette.warning
+    val WarningSoft: Int get() = palette.warningSoft
+    val Success: Int get() = palette.success
+    val SuccessSoft: Int get() = palette.successSoft
+    val Floating: Int get() = if (darkMode) Color.parseColor("#ECECEC") else Color.parseColor("#1F1F1F")
+    val FloatingText: Int get() = if (darkMode) Color.parseColor("#1F1F1F") else Color.WHITE
+
+    enum class ButtonStyle { Primary, Secondary, Quiet, Danger }
+
+    enum class Tone { Neutral, Success, Warning, Danger, Working }
+
+    fun dp(context: Context, value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
 
     fun background(
         context: Context,
@@ -58,17 +120,23 @@ object ScreenAskUi {
         strokeDp: Int = 1,
         shape: Int = GradientDrawable.RECTANGLE
     ): GradientDrawable {
+        val normalizedRadius = when {
+            shape == GradientDrawable.OVAL -> 0
+            radiusDp >= 999 -> radiusDp
+            else -> radiusDp.coerceIn(0, 8)
+        }
         return GradientDrawable().apply {
             this.shape = shape
             setColor(color)
-            cornerRadius = dp(context, radiusDp).toFloat()
-            if (strokeColor != null) {
-                setStroke(dp(context, strokeDp), strokeColor)
+            if (shape != GradientDrawable.OVAL) {
+                cornerRadius = dp(context, normalizedRadius).toFloat()
             }
+            if (strokeColor != null) setStroke(dp(context, strokeDp), strokeColor)
         }
     }
 
     fun pageContainer(context: Context, paddingDp: Int = 20): LinearLayout {
+        install(context)
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Page)
@@ -77,41 +145,33 @@ object ScreenAskUi {
         }
     }
 
-    fun title(context: Context, text: String, sizeSp: Float = 28f): TextView {
-        return TextView(context).apply {
-            this.text = text
-            textSize = sizeSp
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Ink)
-        }
+    fun title(context: Context, text: String, sizeSp: Float = 28f): TextView = TextView(context).apply {
+        this.text = text
+        textSize = sizeSp
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Ink)
     }
 
-    fun body(context: Context, text: String, sizeSp: Float = 14f): TextView {
-        return TextView(context).apply {
-            this.text = text
-            textSize = sizeSp
-            setTextColor(Muted)
-            setLineSpacing(dp(context, 3).toFloat(), 1.05f)
-        }
+    fun body(context: Context, text: String, sizeSp: Float = 14f): TextView = TextView(context).apply {
+        this.text = text
+        textSize = sizeSp
+        setTextColor(Muted)
+        setLineSpacing(dp(context, 3).toFloat(), 1.05f)
     }
 
-    fun sectionTitle(context: Context, text: String): TextView {
-        return TextView(context).apply {
-            this.text = text
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Subtle)
-        }
+    fun sectionTitle(context: Context, text: String): TextView = TextView(context).apply {
+        this.text = text
+        textSize = 13f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Subtle)
     }
 
-    fun card(context: Context, paddingDp: Int = 16): LinearLayout {
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = dp(context, paddingDp)
-            setPadding(padding, padding, padding, padding)
-            background = background(context, Surface, 14, Border)
-            elevation = dp(context, 1).toFloat()
-        }
+    fun card(context: Context, paddingDp: Int = 16): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        val padding = dp(context, paddingDp)
+        setPadding(padding, padding, padding, padding)
+        background = background(context, Surface, 8, Border)
+        elevation = 0f
     }
 
     fun button(
@@ -119,63 +179,55 @@ object ScreenAskUi {
         label: String,
         style: ButtonStyle = ButtonStyle.Secondary,
         onClick: () -> Unit
-    ): Button {
-        return Button(context).apply {
-            text = label
-            isAllCaps = false
-            textSize = 14f
-            minHeight = dp(context, 44)
-            minWidth = 0
-            minimumHeight = dp(context, 44)
-            minimumWidth = 0
-            stateListAnimator = null
-            setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8))
-            applyButtonStyle(this, style)
-            setOnClickListener { onClick() }
-        }
+    ): Button = Button(context).apply {
+        text = label
+        isAllCaps = false
+        textSize = 14f
+        minHeight = dp(context, 44)
+        minWidth = 0
+        minimumHeight = dp(context, 44)
+        minimumWidth = 0
+        stateListAnimator = null
+        setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8))
+        applyButtonStyle(this, style)
+        setOnClickListener { onClick() }
     }
 
     fun applyButtonStyle(button: Button, style: ButtonStyle) {
-        val context = button.context
         val (bg, fg, stroke) = when (style) {
             ButtonStyle.Primary -> Triple(Primary, Color.WHITE, null)
-            ButtonStyle.Secondary -> Triple(PrimarySoft, PrimaryDark, null)
-            ButtonStyle.Quiet -> Triple(SurfaceSoft, Ink, Border)
+            ButtonStyle.Secondary -> Triple(SurfaceSoft, Ink, Border)
+            ButtonStyle.Quiet -> Triple(Color.TRANSPARENT, Muted, null)
             ButtonStyle.Danger -> Triple(DangerSoft, Danger, null)
         }
         button.setTextColor(fg)
-        button.background = background(context, bg, 12, stroke)
+        button.background = background(button.context, bg, 8, stroke)
     }
 
     fun input(
         context: Context,
         hintText: String,
         inputTypeFlag: Int = InputType.TYPE_CLASS_TEXT
-    ): EditText {
-        return EditText(context).apply {
-            hint = hintText
-            textSize = 15f
-            inputType = inputTypeFlag
-            setTextColor(Ink)
-            setHintTextColor(Subtle)
-            setPadding(dp(context, 14), dp(context, 12), dp(context, 14), dp(context, 12))
-            background = background(context, Surface, 12, Border)
-        }
+    ): EditText = EditText(context).apply {
+        hint = hintText
+        textSize = 15f
+        inputType = inputTypeFlag
+        setTextColor(Ink)
+        setHintTextColor(Subtle)
+        setPadding(dp(context, 14), dp(context, 12), dp(context, 14), dp(context, 12))
+        background = background(context, Surface, 8, Border)
     }
 
-    fun chip(context: Context, text: String, tone: Tone = Tone.Neutral): TextView {
-        return TextView(context).apply {
-            this.text = text
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(context, 10), dp(context, 6), dp(context, 10), dp(context, 6))
-            gravity = Gravity.CENTER
-            applyTone(this, tone)
-        }
+    fun chip(context: Context, text: String, tone: Tone = Tone.Neutral): TextView = TextView(context).apply {
+        this.text = text
+        textSize = 12f
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(context, 10), dp(context, 6), dp(context, 10), dp(context, 6))
+        gravity = Gravity.CENTER
+        applyTone(this, tone)
     }
 
     fun applyTone(view: TextView, tone: Tone) {
-        val context = view.context
         val (bg, fg, stroke) = when (tone) {
             Tone.Neutral -> Triple(SurfaceSoft, Muted, Border)
             Tone.Success -> Triple(SuccessSoft, Success, null)
@@ -184,13 +236,11 @@ object ScreenAskUi {
             Tone.Working -> Triple(PrimarySoft, PrimaryDark, null)
         }
         view.setTextColor(fg)
-        view.background = background(context, bg, 999, stroke)
+        view.background = background(view.context, bg, 999, stroke)
     }
 
-    fun divider(context: Context): View {
-        return View(context).apply {
-            background = background(context, Border, 1)
-        }
+    fun divider(context: Context): View = View(context).apply {
+        setBackgroundColor(Border)
     }
 
     fun LinearLayout.addGap(context: Context, heightDp: Int) {

@@ -11,10 +11,18 @@ class AppPreferences(context: Context) {
     private val secretStore = SecureSecretStore()
 
     init {
-        prefs.edit()
+        val editor = prefs.edit()
             .remove(KEY_LAST_OCR_TEXT)
             .remove(KEY_LAST_OCR_SCENE)
-            .apply()
+        // Older builds only had a boolean dismissal. Preserve that intent when migrating.
+        if (
+            prefs.getBoolean(KEY_ONBOARDING_DISMISSED, false) &&
+            prefs.getInt(KEY_ONBOARDING_COMPLETED_VERSION, 0) < ONBOARDING_VERSION &&
+            prefs.getInt(KEY_ONBOARDING_SKIPPED_VERSION, 0) < ONBOARDING_VERSION
+        ) {
+            editor.putInt(KEY_ONBOARDING_SKIPPED_VERSION, ONBOARDING_VERSION)
+        }
+        editor.apply()
     }
 
     fun getProfiles(): List<ProviderProfile> = synchronized(this) {
@@ -243,10 +251,41 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_OVERLAY_DRAFT_PROMPT, value.trim()).apply()
     }
 
-    fun isOnboardingDismissed(): Boolean = prefs.getBoolean(KEY_ONBOARDING_DISMISSED, false)
+    fun onboardingState(): OnboardingState = OnboardingState(
+        completedVersion = prefs.getInt(KEY_ONBOARDING_COMPLETED_VERSION, 0),
+        skippedVersion = prefs.getInt(KEY_ONBOARDING_SKIPPED_VERSION, 0)
+    )
+
+    fun shouldShowOnboarding(): Boolean = onboardingState().settledVersion < ONBOARDING_VERSION
+
+    fun completeOnboarding() {
+        prefs.edit()
+            .putInt(KEY_ONBOARDING_COMPLETED_VERSION, ONBOARDING_VERSION)
+            .remove(KEY_ONBOARDING_SKIPPED_VERSION)
+            .putBoolean(KEY_ONBOARDING_DISMISSED, true)
+            .apply()
+    }
+
+    fun skipOnboarding() {
+        prefs.edit()
+            .putInt(KEY_ONBOARDING_SKIPPED_VERSION, ONBOARDING_VERSION)
+            .putBoolean(KEY_ONBOARDING_DISMISSED, true)
+            .apply()
+    }
+
+    /** Retained for compatibility with callers from builds before the versioned flow. */
+    fun isOnboardingDismissed(): Boolean = !shouldShowOnboarding()
 
     fun setOnboardingDismissed(dismissed: Boolean) {
-        prefs.edit().putBoolean(KEY_ONBOARDING_DISMISSED, dismissed).apply()
+        if (dismissed) {
+            skipOnboarding()
+        } else {
+            prefs.edit()
+                .remove(KEY_ONBOARDING_COMPLETED_VERSION)
+                .remove(KEY_ONBOARDING_SKIPPED_VERSION)
+                .putBoolean(KEY_ONBOARDING_DISMISSED, false)
+                .apply()
+        }
     }
 
     @Synchronized
@@ -412,6 +451,9 @@ class AppPreferences(context: Context) {
         private const val KEY_LAST_OCR_SCENE = "last_ocr_scene"
         private const val KEY_OVERLAY_DRAFT_PROMPT = "overlay_draft_prompt"
         private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
+        private const val KEY_ONBOARDING_COMPLETED_VERSION = "onboarding_completed_version"
+        private const val KEY_ONBOARDING_SKIPPED_VERSION = "onboarding_skipped_version"
+        private const val ONBOARDING_VERSION = 4
 
         private const val FIELD_LABEL = "label"
         private const val FIELD_BASE_URL = "base_url"
@@ -433,4 +475,12 @@ class AppPreferences(context: Context) {
             AssistOperation.SUMMARIZE
         )
     }
+}
+
+data class OnboardingState(
+    val completedVersion: Int,
+    val skippedVersion: Int
+) {
+    val settledVersion: Int
+        get() = maxOf(completedVersion, skippedVersion)
 }
