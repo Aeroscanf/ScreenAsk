@@ -238,8 +238,7 @@ class OverlayService : Service() {
         super.onDestroy()
         if (activeInstance === this) activeInstance = null
         OverlayAssistCoordinator.detachUi(overlayCallbacks)
-        OverlayAssistCoordinator.cancelActiveRequest()
-        OverlayAssistCoordinator.clearSession()
+        OverlayAssistCoordinator.cancelAndClearSession()
         removeOverlay()
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
@@ -484,12 +483,7 @@ class OverlayService : Service() {
                 "停止当前操作",
                 ScreenAskUi.Danger
             ) {
-                OverlayAssistCoordinator.cancelActiveRequest()
-                setPanelExpanded(false)
-                setBubbleWindowState(visible = true, touchable = true)
-                setPanelWindowState(visible = true, touchable = true, focusable = false)
-                panelRenderer?.render(AssistUiState.Cancelled())
-                showToast("已停止本次操作")
+                stopAndClearCurrentSession()
             }.also {
                 it.visibility = View.GONE
                 stopButton = it
@@ -1357,6 +1351,40 @@ class OverlayService : Service() {
         }
     }
 
+    private fun stopAndClearCurrentSession() {
+        OverlayAssistCoordinator.cancelAndClearSession()
+        autoExpandWhenResultReady = false
+        lastOperation = AssistOperation.ASK
+        lastPrompt = ""
+        composerUsesSession = false
+        operationCenterReturnSurface = PanelSurface.ACTIONS
+
+        hideOperationCenter(restore = false)
+        operationCenterContainer?.visibility = View.GONE
+        resultActionCenterSection?.visibility = View.GONE
+        composerContainer?.visibility = View.GONE
+        actionButtonsContainer?.visibility = View.VISIBLE
+        hideKeyboard()
+        setPanelFocusable(false)
+        panelRenderer?.clearResult()
+
+        retryButton?.visibility = View.GONE
+        shareButton?.visibility = View.GONE
+        refreshButton?.visibility = View.GONE
+        continueButton?.visibility = View.GONE
+        enableCaptureButton?.visibility = View.GONE
+
+        setPanelExpanded(false)
+        setBubbleWindowState(visible = true, touchable = true)
+        setPanelWindowState(visible = true, touchable = true, focusable = false)
+
+        val state = AssistUiState.Cancelled("已停止并清空会话")
+        lastAssistUiState = state
+        panelRenderer?.render(state)
+        syncProcessingControls(state)
+        showToast("已停止并清空会话")
+    }
+
     private fun copyResultToClipboard() {
         val text = resultContentText?.text?.toString().orEmpty().trim()
         if (text.isBlank()) {
@@ -1824,9 +1852,10 @@ class OverlayService : Service() {
             )
         }
 
-        fun showSource(context: Context, sourceLabel: String) {
+        fun showSource(context: Context, sourceLabel: String, requestToken: Int? = null) {
             activeInstance?.let { service ->
                 service.mainHandler.post {
+                    if (requestToken != null && !OverlayAssistCoordinator.isRequestCurrent(requestToken)) return@post
                     service.setPanelStatus(sourceLabel, ScreenAskUi.Tone.Neutral)
                 }
             }
@@ -1839,15 +1868,18 @@ class OverlayService : Service() {
             title: String,
             summary: String,
             content: String,
-            canContinue: Boolean = false
+            canContinue: Boolean = false,
+            requestToken: Int? = null
         ) {
             activeInstance?.let { service ->
                 service.mainHandler.post {
+                    if (requestToken != null && !OverlayAssistCoordinator.isRequestCurrent(requestToken)) return@post
                     service.autoExpandWhenResultReady = true
                     service.showResult(title, summary, content, canContinue)
                 }
                 return
             }
+            if (requestToken != null && !OverlayAssistCoordinator.isRequestCurrent(requestToken)) return
             val intent = Intent(context, OverlayService::class.java).apply {
                 action = ACTION_SHOW_RESULT
                 putExtra(EXTRA_RESULT_TITLE, title)
@@ -1857,23 +1889,36 @@ class OverlayService : Service() {
             runCatching { ContextCompat.startForegroundService(context, intent) }.getOrElse { context.startService(intent) }
         }
 
-        fun showStreamingResult(context: Context, title: String, content: String) {
+        fun showStreamingResult(
+            context: Context,
+            title: String,
+            content: String,
+            requestToken: Int? = null
+        ) {
             activeInstance?.let { service ->
                 service.mainHandler.post {
+                    if (requestToken != null && !OverlayAssistCoordinator.isRequestCurrent(requestToken)) return@post
                     service.showStreamingResult(title, content)
                 }
             }
         }
 
-        fun showError(context: Context, summary: String, content: String = "") {
+        fun showError(
+            context: Context,
+            summary: String,
+            content: String = "",
+            requestToken: Int? = null
+        ) {
             activeInstance?.let { service ->
                 service.mainHandler.post {
+                    if (requestToken != null && !OverlayAssistCoordinator.isRequestCurrent(requestToken)) return@post
                     service.autoExpandWhenResultReady = true
                     service.showResult("出错了", summary, content)
                     service.setPanelStatus("本次操作失败", ScreenAskUi.Tone.Danger)
                 }
                 return
             }
+            if (requestToken != null && !OverlayAssistCoordinator.isRequestCurrent(requestToken)) return
             val intent = Intent(context, OverlayService::class.java).apply {
                 action = ACTION_SHOW_ERROR
                 putExtra(EXTRA_RESULT_SUMMARY, summary)

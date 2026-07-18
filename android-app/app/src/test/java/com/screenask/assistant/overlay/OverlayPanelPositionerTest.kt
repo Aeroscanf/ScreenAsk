@@ -8,15 +8,27 @@ class OverlayPanelPositionerTest {
     private val safeArea = PanelSafeArea(left = 12, top = 42, right = 1080, bottom = 2300)
 
     @Test
-    fun defaultPositionStartsAtSafeTopAndCentersHorizontally() {
+    fun defaultPositionCentersInsideSafeArea() {
         val position = OverlayPanelPositioner.defaultPosition(
             panelWidth = 520,
             panelHeight = 480,
             safeArea = safeArea
         )
 
-        assertEquals(42, position.y)
         assertEquals(286, position.x)
+        assertEquals(931, position.y)
+    }
+
+    @Test
+    fun defaultPositionClampsOversizedPanelToSafeAreaOrigin() {
+        val position = OverlayPanelPositioner.defaultPosition(
+            panelWidth = 2_000,
+            panelHeight = 3_000,
+            safeArea = safeArea
+        )
+
+        assertEquals(safeArea.left, position.x)
+        assertEquals(safeArea.top, position.y)
     }
 
     @Test

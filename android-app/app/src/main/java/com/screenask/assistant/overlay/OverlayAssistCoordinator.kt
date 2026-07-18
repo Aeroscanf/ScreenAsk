@@ -90,7 +90,7 @@ object OverlayAssistCoordinator {
     ) {
         val appContext = context.applicationContext
         val job = beginJob()
-        updateState(AssistUiState.Capturing())
+        updateState(job, AssistUiState.Capturing())
         logPerf(job, "capture flow started operation=$operation")
 
         job.captureHandle = ScreenCaptureGateway.capture(
@@ -103,7 +103,7 @@ object OverlayAssistCoordinator {
             }
             val bitmap = captureResult.getOrNull()
             if (captureScope == CaptureScope.REGION && bitmap != null) {
-                updateState(AssistUiState.SelectingRegion())
+                updateState(job, AssistUiState.SelectingRegion())
                 RegionSelectionOverlay.show(appContext, bitmap) { selected ->
                     if (!isCurrent(job)) {
                         selected.getOrNull()?.recycle()
@@ -130,7 +130,7 @@ object OverlayAssistCoordinator {
             reportError(appContext, job, "没有收到可分析的文本。")
             return
         }
-        updateState(AssistUiState.Streaming("正在分析选中的文本..."))
+        updateState(job, AssistUiState.Streaming("正在分析选中的文本..."))
         logPerf(job, "selected text flow started operation=$operation textLength=${text.length}")
         submitContext(
             context = appContext,
@@ -154,7 +154,7 @@ object OverlayAssistCoordinator {
     ) {
         val appContext = context.applicationContext
         val job = beginJob()
-        updateState(AssistUiState.Capturing("正在读取共享图片..."))
+        updateState(job, AssistUiState.Capturing("正在读取共享图片..."))
         logPerf(job, "shared image flow started operation=$operation")
         job.imageFuture = imageExecutor.submit {
             val result = runCatching { decodeSharedImage(appContext, imageUri) }
@@ -183,7 +183,7 @@ object OverlayAssistCoordinator {
             return
         }
         val job = beginJob()
-        updateState(AssistUiState.Streaming("正在沿用当前屏幕继续提问..."))
+        updateState(job, AssistUiState.Streaming("正在沿用当前屏幕继续提问..."))
         logPerf(job, "follow up started session=${session.id}")
         submitContext(
             context = appContext,
@@ -199,6 +199,16 @@ object OverlayAssistCoordinator {
 
     fun clearSession() {
         AssistSessionStore.clear()
+    }
+
+    fun cancelAndClearSession() {
+        cancelActiveRequest()
+        clearSession()
+    }
+
+    fun isRequestCurrent(requestToken: Int): Boolean = synchronized(lock) {
+        val job = activeJob
+        job != null && job.token == requestToken && activeRequestToken == requestToken && !job.cancelled.get()
     }
 
     fun cancelActiveRequest() {
@@ -244,7 +254,7 @@ object OverlayAssistCoordinator {
     ) {
         val bitmap = result.getOrElse { error ->
             if (error is RegionSelectionCancelledException) {
-                updateState(AssistUiState.Cancelled("已取消区域选择"))
+                updateState(job, AssistUiState.Cancelled("已取消区域选择"))
                 notifyFinished(job)
                 return
             }
@@ -267,8 +277,8 @@ object OverlayAssistCoordinator {
             return
         }
 
-        notifyOcrStarted()
-        updateState(AssistUiState.Recognizing())
+        notifyOcrStarted(job)
+        updateState(job, AssistUiState.Recognizing())
         val ocrStartedAtMs = SystemClock.elapsedRealtime()
         logPerf(job, "ocr started")
         ocrEngine.recognize(bitmap, { !isCurrent(job) }) { ocrResult ->
@@ -312,7 +322,7 @@ object OverlayAssistCoordinator {
         bitmap: Bitmap,
         source: ScreenContext.Source
     ) {
-        updateState(AssistUiState.Capturing("正在发送高清截图给模型..."))
+        updateState(job, AssistUiState.Capturing("正在发送高清截图给模型..."))
         val encodeStartedAtMs = SystemClock.elapsedRealtime()
         job.imageFuture = imageExecutor.submit {
             val dataUrl = runCatching { BitmapDataUrlEncoder.toScreenshotDataUrl(bitmap) }
@@ -389,9 +399,10 @@ object OverlayAssistCoordinator {
                 ScreenContext.Source.OCR -> "来源：屏幕文字识别"
                 ScreenContext.Source.VISION -> "来源：高清屏幕截图"
                 ScreenContext.Source.SHARED_IMAGE -> "来源：共享图片"
-            }
+            },
+            requestToken = job.token
         )
-        updateState(AssistUiState.Streaming("正在请求模型回答..."))
+        updateState(job, AssistUiState.Streaming("正在请求模型回答..."))
         job.workerFuture = workerExecutor.submit {
             submitAssistInternal(context, job, operation, userPrompt, activeSession)
         }
@@ -437,14 +448,14 @@ object OverlayAssistCoordinator {
                 object : AssistStreamCallbacks {
                     override fun onThinkingStarted() {
                         if (!isCurrent(job)) return
-                        updateState(AssistUiState.Thinking())
+                        updateState(job, AssistUiState.Thinking())
                         logPerf(job, "first provider reasoning event")
                     }
 
                     override fun onFirstToken() {
                         if (!isCurrent(job)) return
                         firstTokenSeen = true
-                        updateState(AssistUiState.Streaming("正在接收模型回答..."))
+                        updateState(job, AssistUiState.Streaming("正在接收模型回答..."))
                         logPerf(job, "first delta")
                     }
 
@@ -454,7 +465,12 @@ object OverlayAssistCoordinator {
                         val now = SystemClock.elapsedRealtime()
                         if (firstTokenSeen && (now - lastUiUpdateAtMs >= STREAM_UI_UPDATE_INTERVAL_MS || streamedContent.length <= delta.length)) {
                             lastUiUpdateAtMs = now
-                            OverlayService.showStreamingResult(context, "正在生成回答", streamedContent.toString())
+                            OverlayService.showStreamingResult(
+                                context,
+                                "正在生成回答",
+                                streamedContent.toString(),
+                                requestToken = job.token
+                            )
                         }
                     }
 
@@ -473,7 +489,8 @@ object OverlayAssistCoordinator {
                     result.title,
                     result.summary,
                     result.content,
-                    canContinue = result.finishReason.equals("length", ignoreCase = true)
+                    canContinue = result.finishReason.equals("length", ignoreCase = true),
+                    requestToken = job.token
                 )
                 logPerf(job, "result shown")
                 notifyFinished(job)
@@ -508,7 +525,13 @@ object OverlayAssistCoordinator {
                     if (screenContext.rawText.length > MAX_FAILURE_TEXT_LENGTH) append("\n...（内容过长，已截断）")
                 }
             }
-            OverlayService.showResult(context, "模型请求失败", "可重试或检查模型配置。", content)
+            OverlayService.showResult(
+                context,
+                "模型请求失败",
+                "可重试或检查模型配置。",
+                content,
+                requestToken = job.token
+            )
             notifyFinished(job)
         }
     }
@@ -516,7 +539,7 @@ object OverlayAssistCoordinator {
     private fun reportError(context: Context, job: AssistJob, message: String) {
         mainHandler.post {
             if (!isCurrent(job)) return@post
-            OverlayService.showError(context, message)
+            OverlayService.showError(context, message, requestToken = job.token)
             notifyFinished(job)
         }
     }
@@ -532,13 +555,20 @@ object OverlayAssistCoordinator {
         }
     }
 
-    private fun updateState(state: AssistUiState) {
+    private fun updateState(job: AssistJob, state: AssistUiState) {
+        if (!isCurrent(job)) return
         latestState = state
-        mainHandler.post { uiCallbacks?.onState(state) }
+        mainHandler.post {
+            if (!isCurrent(job)) return@post
+            uiCallbacks?.onState(state)
+        }
     }
 
-    private fun notifyOcrStarted() {
-        mainHandler.post { uiCallbacks?.onOcrStarted() }
+    private fun notifyOcrStarted(job: AssistJob) {
+        mainHandler.post {
+            if (!isCurrent(job)) return@post
+            uiCallbacks?.onOcrStarted()
+        }
     }
 
     private fun isCurrent(job: AssistJob): Boolean = synchronized(lock) {

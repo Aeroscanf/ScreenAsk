@@ -18,11 +18,26 @@ internal class OverlayPanelRenderer(
     fun render(state: AssistUiState) {
         header.text = headerLabel
         when (state) {
-            AssistUiState.Idle -> setStatus(idleLabel, ScreenAskUi.Tone.Neutral)
-            is AssistUiState.Capturing -> setStatus(state.message, ScreenAskUi.Tone.Working)
-            is AssistUiState.Recognizing -> setStatus(state.message, ScreenAskUi.Tone.Working)
-            is AssistUiState.Thinking -> setStatus(state.message, ScreenAskUi.Tone.Working)
-            is AssistUiState.SelectingRegion -> setStatus(state.message, ScreenAskUi.Tone.Working)
+            AssistUiState.Idle -> {
+                hideResult()
+                setStatus(idleLabel, ScreenAskUi.Tone.Neutral)
+            }
+            is AssistUiState.Capturing -> {
+                hideResult()
+                setStatus(state.message, ScreenAskUi.Tone.Working)
+            }
+            is AssistUiState.Recognizing -> {
+                hideResult()
+                setStatus(state.message, ScreenAskUi.Tone.Working)
+            }
+            is AssistUiState.Thinking -> {
+                hideResult()
+                setStatus(state.message, ScreenAskUi.Tone.Working)
+            }
+            is AssistUiState.SelectingRegion -> {
+                hideResult()
+                setStatus(state.message, ScreenAskUi.Tone.Working)
+            }
             is AssistUiState.Streaming -> {
                 setStatus(state.message, ScreenAskUi.Tone.Working)
                 showContent(state.content.ifBlank { "正在生成回答..." }, markdown = false)
@@ -35,7 +50,10 @@ internal class OverlayPanelRenderer(
                 setStatus(state.message, ScreenAskUi.Tone.Danger)
                 showContent(state.content.ifBlank { state.message }, markdown = true)
             }
-            is AssistUiState.Cancelled -> setStatus(state.message, ScreenAskUi.Tone.Neutral)
+            is AssistUiState.Cancelled -> {
+                hideResult()
+                setStatus(state.message, ScreenAskUi.Tone.Neutral)
+            }
         }
     }
 
@@ -46,6 +64,12 @@ internal class OverlayPanelRenderer(
 
     fun hideResult() {
         resultContainer.visibility = View.GONE
+    }
+
+    fun clearResult() {
+        resultContent.text = ""
+        copyButton.isEnabled = false
+        hideResult()
     }
 
     private fun showContent(content: String, markdown: Boolean) {

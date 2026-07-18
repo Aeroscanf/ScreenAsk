@@ -26,7 +26,7 @@ object OverlayPanelPositioner {
         safeArea: PanelSafeArea
     ): OverlayPanelPosition = clamp(
         x = safeArea.left + ((safeArea.right - safeArea.left - panelWidth).coerceAtLeast(0) / 2),
-        y = safeArea.top,
+        y = safeArea.top + ((safeArea.bottom - safeArea.top - panelHeight).coerceAtLeast(0) / 2),
         panelWidth = panelWidth,
         panelHeight = panelHeight,
         safeArea = safeArea

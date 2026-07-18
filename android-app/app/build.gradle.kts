@@ -6,8 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionCode = 9
-val appVersionName = "1.4.3"
+val appVersionCode = 10
+val appVersionName = "1.4.4"
 val appArtifactName = "pingwen-v$appVersionName"
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
