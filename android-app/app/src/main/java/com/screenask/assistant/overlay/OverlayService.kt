@@ -9,6 +9,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
@@ -20,19 +21,21 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
+import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.ImageButton
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -42,10 +45,12 @@ import androidx.core.content.ContextCompat
 import com.screenask.assistant.R
 import com.screenask.assistant.ai.AssistOperation
 import com.screenask.assistant.capture.AccessibilitySetupActivity
+import com.screenask.assistant.capture.CapturePreparation
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.network.ScreenAskApiClient
 import com.screenask.assistant.ui.ScreenAskUi
+import java.util.concurrent.atomic.AtomicBoolean
 
 class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
@@ -59,6 +64,8 @@ class OverlayService : Service() {
     private var panelHeaderText: TextView? = null
     private var panelSubtitleText: TextView? = null
     private var actionButtonsContainer: View? = null
+    private var operationCenterContainer: View? = null
+    private var resultActionCenterSection: View? = null
     private var composerContainer: View? = null
     private var promptInput: EditText? = null
     private var resultContainer: View? = null
@@ -77,6 +84,9 @@ class OverlayService : Service() {
     private var lastPrompt: String = ""
     private var autoExpandWhenResultReady = false
     private var panelExpanded = false
+    private var panelPositionFraction: OverlayPanelPositionFraction? = null
+    private var operationCenterReturnSurface = PanelSurface.ACTIONS
+    private var lastAssistUiState: AssistUiState = AssistUiState.Idle
     private var bubbleTouchable = true
     private var panelTouchable = false
     private var panelFocusable = false
@@ -84,13 +94,38 @@ class OverlayService : Service() {
     private val overlayCallbacks = object : OverlayAssistCoordinator.UiCallbacks {
         override fun onState(state: AssistUiState) {
             mainHandler.post {
+                lastAssistUiState = state
                 panelRenderer?.render(state)
                 syncProcessingControls(state)
             }
         }
         override fun onOcrStarted() { mainHandler.post { expandPanelForProcessing() } }
-        override fun onFinished() = Unit
+        override fun onFinished() {
+            mainHandler.post {
+                if (lastAssistUiState is AssistUiState.Cancelled &&
+                    panelView?.visibility != View.VISIBLE && bubbleView?.visibility != View.VISIBLE
+                ) {
+                    autoExpandWhenResultReady = false
+                    setPanelExpanded(false)
+                    setBubbleWindowState(visible = true, touchable = true)
+                    setPanelWindowState(visible = false, touchable = false, focusable = false)
+                }
+            }
+        }
     }
+
+    private enum class PanelSurface {
+        ACTIONS,
+        COMPOSER,
+        RESULT
+    }
+
+    private data class OperationCenterItem(
+        val iconRes: Int,
+        val label: String,
+        val description: String,
+        val action: () -> Unit
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -98,6 +133,20 @@ class OverlayService : Service() {
         activeInstance = this
         preferences = AppPreferences(this)
         apiClient = ScreenAskApiClient(preferences)
+        panelPositionFraction = preferences.getOverlayPanelHorizontalFraction()?.let { horizontal ->
+            OverlayPanelPositionFraction(
+                horizontal = horizontal,
+                vertical = preferences.getOverlayPanelVerticalFraction() ?: 0f
+            )
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ScreenAskUi.install(this)
+        if (::windowManager.isInitialized) {
+            mainHandler.post { repositionPanelForVisibility() }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -261,9 +310,10 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            x = 0
-            y = bottomPanelMargin()
+            val initial = OverlayPanelPositioner.defaultPosition(panelWidth, 1, panelSafeArea())
+            gravity = Gravity.TOP or Gravity.START
+            x = initial.x
+            y = initial.y
             @Suppress("DEPRECATION")
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
@@ -288,6 +338,7 @@ class OverlayService : Service() {
         clampBubbleToSafeArea()
         setBubbleWindowState(visible = true, touchable = true)
         setPanelWindowState(visible = false, touchable = false, focusable = false)
+        mainHandler.post { repositionPanelForVisibility() }
         OverlayAssistCoordinator.attachUi(overlayCallbacks)
     }
 
@@ -344,9 +395,6 @@ class OverlayService : Service() {
                         params.y = initialY + dy
                         clampBubbleToSafeArea(params)
                         windowManager.updateViewLayout(v, params)
-                        if (panelView != null) {
-                            repositionPanelForVisibility()
-                        }
                         return true
                     }
 
@@ -378,13 +426,15 @@ class OverlayService : Service() {
             background = ScreenAskUi.background(this@OverlayService, ScreenAskUi.Surface, 8, ScreenAskUi.Border)
             elevation = 18 * dp
 
-            addView(View(this@OverlayService).apply {
+            val dragHandle = View(this@OverlayService).apply {
+                contentDescription = "拖动面板"
                 background = ScreenAskUi.background(this@OverlayService, ScreenAskUi.Border, 999)
                 layoutParams = LinearLayout.LayoutParams((34 * dp).toInt(), (4 * dp).toInt()).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
                     bottomMargin = (12 * dp).toInt()
                 }
-            })
+            }
+            addView(dragHandle)
 
             val headerRow = LinearLayout(this@OverlayService).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -449,14 +499,14 @@ class OverlayService : Service() {
                 "收起面板",
                 ScreenAskUi.Muted
             ) { collapsePanel() })
-            lateinit var moreButton: ImageButton
-            moreButton = createIconButton(
+            headerRow.addView(createIconButton(
                 R.drawable.ic_overlay_more,
                 "更多操作",
                 ScreenAskUi.Muted
-            ) { showMoreActions(moreButton) }
-            headerRow.addView(moreButton)
+            ) { toggleOperationCenter() })
             addView(headerRow)
+            attachPanelDrag(dragHandle)
+            attachPanelDrag(titleColumn)
 
             val subtitleText = TextView(this@OverlayService).apply {
                 text = getString(R.string.overlay_subtitle)
@@ -521,6 +571,9 @@ class OverlayService : Service() {
             }
             addView(composerContainer)
             addActionButtons(this)
+            val operationCenter = createOperationCenter().apply { visibility = View.GONE }
+            operationCenterContainer = operationCenter
+            addView(operationCenter)
             val resultView = createResultContainer().apply { visibility = View.GONE }
             resultContainer = resultView
             addView(resultView)
@@ -564,7 +617,7 @@ class OverlayService : Service() {
             AssistOperation.EXTRACT_KEY_POINTS to "关键点",
             AssistOperation.SIMPLIFY to "简化",
             AssistOperation.QUIZ_ANALYZE to "题目"
-        ).chunked(2).forEachIndexed { rowIndex, pair ->
+        ).chunked(2).forEach { pair ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -588,43 +641,343 @@ class OverlayService : Service() {
         container.addView(actions)
     }
 
-    private fun showMoreActions(anchor: View) {
-        PopupMenu(this, anchor).apply {
-            menu.add("总结当前屏幕").setOnMenuItemClickListener {
-                runOverlayOperation(AssistOperation.SUMMARIZE)
-                true
-            }
-            menu.add("简化说明").setOnMenuItemClickListener {
-                runOverlayOperation(AssistOperation.SIMPLIFY)
-                true
-            }
-            menu.add("提取关键点").setOnMenuItemClickListener {
-                runOverlayOperation(AssistOperation.EXTRACT_KEY_POINTS)
-                true
-            }
-            menu.add("题目解析").setOnMenuItemClickListener {
-                runOverlayOperation(AssistOperation.QUIZ_ANALYZE)
-                true
-            }
-            menu.add("框选提问").setOnMenuItemClickListener {
-                runOverlayOperation(AssistOperation.ASK, captureScope = CaptureScope.REGION)
-                true
-            }
-            menu.add("框选翻译").setOnMenuItemClickListener {
-                runOverlayOperation(AssistOperation.TRANSLATE, captureScope = CaptureScope.REGION)
-                true
-            }
-            menu.add("清除当前会话").setOnMenuItemClickListener {
-                OverlayAssistCoordinator.clearSession()
-                showToast("已清除当前屏幕上下文")
-                true
-            }
-            menu.add("关闭悬浮入口").setOnMenuItemClickListener {
-                stop(this@OverlayService)
-                true
-            }
-            show()
+    private fun createOperationCenter(): View {
+        val dp = resources.displayMetrics.density
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (4 * dp).toInt(), 0, 0)
         }
+        val heading = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        heading.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(this@OverlayService).apply {
+                text = "操作中心"
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ScreenAskUi.Ink)
+            })
+            addView(TextView(this@OverlayService).apply {
+                text = "选择要处理的屏幕内容"
+                textSize = 12f
+                setTextColor(ScreenAskUi.Muted)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (2 * dp).toInt() }
+            })
+        })
+        heading.addView(createIconButton(
+            R.drawable.ic_overlay_chevron_down,
+            "返回功能面板",
+            ScreenAskUi.Muted
+        ) { hideOperationCenter() })
+        content.addView(heading)
+
+        val resultActions = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        resultActions.addView(TextView(this).apply {
+            text = "结果操作"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ScreenAskUi.Subtle)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (14 * dp).toInt() }
+        })
+        val resultItems = listOf(
+            OperationCenterItem(R.drawable.ic_overlay_refresh, "刷新画面", "重新截取当前屏幕",) {
+                hideOperationCenter(restore = false)
+                refreshScreen()
+            },
+            OperationCenterItem(R.drawable.ic_overlay_retry, "重试操作", "重新执行上一次操作",) {
+                hideOperationCenter(restore = false)
+                retryLastOperation()
+            },
+            OperationCenterItem(R.drawable.ic_overlay_continue, "继续生成", "从中断处继续回答",) {
+                hideOperationCenter(restore = false)
+                runFollowUpOperation("请从上一段中断处继续生成，不要重复已有内容。")
+            },
+            OperationCenterItem(R.drawable.ic_overlay_share, "分享结果", "发送到其他应用",) {
+                hideOperationCenter()
+                shareResult()
+            }
+        )
+        resultItems.chunked(2).forEach { pair ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (10 * dp).toInt() }
+            }
+            pair.forEachIndexed { index, item ->
+                row.addView(createOperationCenterTile(item).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (index == 0) marginEnd = (5 * dp).toInt() else marginStart = (5 * dp).toInt()
+                    }
+                })
+            }
+            resultActions.addView(row)
+        }
+        resultActions.addView(createOperationCenterManagementRow(
+            R.drawable.ic_overlay_chevron_down,
+            "收起面板",
+            "只保留悬浮球入口"
+        ) {
+            hideOperationCenter(restore = false)
+            collapsePanel()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (10 * dp).toInt() }
+        })
+        resultActionCenterSection = resultActions
+        content.addView(resultActions)
+
+        val items = listOf(
+            OperationCenterItem(R.drawable.ic_overlay_summarize, "总结", "提炼当前画面",) {
+                hideOperationCenter(restore = false)
+                runOverlayOperation(AssistOperation.SUMMARIZE)
+            },
+            OperationCenterItem(R.drawable.ic_overlay_key_points, "关键点", "只保留重点",) {
+                hideOperationCenter(restore = false)
+                runOverlayOperation(AssistOperation.EXTRACT_KEY_POINTS)
+            },
+            OperationCenterItem(R.drawable.ic_overlay_simplify, "简化", "通俗解释内容",) {
+                hideOperationCenter(restore = false)
+                runOverlayOperation(AssistOperation.SIMPLIFY)
+            },
+            OperationCenterItem(R.drawable.ic_overlay_quiz, "题目解析", "分析并给出答案",) {
+                hideOperationCenter(restore = false)
+                runOverlayOperation(AssistOperation.QUIZ_ANALYZE)
+            },
+            OperationCenterItem(R.drawable.ic_overlay_region_ask, "框选提问", "只分析所选区域",) {
+                hideOperationCenter(restore = false)
+                runOverlayOperation(AssistOperation.ASK, captureScope = CaptureScope.REGION)
+            },
+            OperationCenterItem(R.drawable.ic_overlay_region_translate, "框选翻译", "翻译所选区域",) {
+                hideOperationCenter(restore = false)
+                runOverlayOperation(AssistOperation.TRANSLATE, captureScope = CaptureScope.REGION)
+            }
+        )
+        items.chunked(2).forEach { pair ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (10 * dp).toInt() }
+            }
+            pair.forEachIndexed { index, item ->
+                row.addView(createOperationCenterTile(item).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (index == 0) marginEnd = (5 * dp).toInt() else marginStart = (5 * dp).toInt()
+                    }
+                })
+            }
+            content.addView(row)
+        }
+
+        content.addView(TextView(this).apply {
+            text = "管理"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ScreenAskUi.Subtle)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (18 * dp).toInt() }
+        })
+        content.addView(createOperationCenterManagementRow(
+            R.drawable.ic_overlay_clear,
+            "清除当前会话",
+            "删除本次屏幕上下文"
+        ) {
+            OverlayAssistCoordinator.clearSession()
+            hideOperationCenter()
+            showToast("已清除当前屏幕上下文")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (8 * dp).toInt() }
+        })
+        content.addView(createOperationCenterManagementRow(
+            R.drawable.ic_overlay_close,
+            "关闭悬浮入口",
+            "结束本次悬浮服务",
+            isDanger = true
+        ) {
+            stop(this@OverlayService)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (8 * dp).toInt() }
+        })
+
+        return ScrollView(this).apply {
+            isFillViewport = true
+            background = ScreenAskUi.background(this@OverlayService, ScreenAskUi.SurfaceSoft, 8, ScreenAskUi.Border)
+            setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            ).apply { topMargin = (12 * dp).toInt() }
+            addView(content)
+        }
+    }
+
+    private fun createOperationCenterTile(item: OperationCenterItem): View {
+        val dp = resources.displayMetrics.density
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = (84 * dp).toInt()
+            isClickable = true
+            isFocusable = true
+            contentDescription = item.label
+            setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+            background = ScreenAskUi.background(this@OverlayService, ScreenAskUi.Surface, 8, ScreenAskUi.Border)
+            addView(ImageView(this@OverlayService).apply {
+                setImageResource(item.iconRes)
+                imageTintList = ColorStateList.valueOf(ScreenAskUi.Primary)
+                background = ScreenAskUi.background(this@OverlayService, ScreenAskUi.PrimarySoft, 8)
+                scaleType = ImageView.ScaleType.CENTER
+                layoutParams = LinearLayout.LayoutParams((32 * dp).toInt(), (32 * dp).toInt()).apply {
+                    bottomMargin = (7 * dp).toInt()
+                }
+            })
+            addView(TextView(this@OverlayService).apply {
+                text = item.label
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(ScreenAskUi.Ink)
+            })
+            addView(TextView(this@OverlayService).apply {
+                text = item.description
+                textSize = 11f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(ScreenAskUi.Muted)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (2 * dp).toInt() }
+            })
+            setOnClickListener { item.action() }
+        }
+    }
+
+    private fun createOperationCenterManagementRow(
+        iconRes: Int,
+        label: String,
+        description: String,
+        isDanger: Boolean = false,
+        onClick: () -> Unit
+    ): View {
+        val dp = resources.displayMetrics.density
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = (56 * dp).toInt()
+            isClickable = true
+            isFocusable = true
+            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+            background = ScreenAskUi.background(
+                this@OverlayService,
+                if (isDanger) ScreenAskUi.DangerSoft else ScreenAskUi.Surface,
+                8,
+                if (isDanger) null else ScreenAskUi.Border
+            )
+            addView(ImageView(this@OverlayService).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(if (isDanger) ScreenAskUi.Danger else ScreenAskUi.Muted)
+                scaleType = ImageView.ScaleType.CENTER
+                layoutParams = LinearLayout.LayoutParams((32 * dp).toInt(), (32 * dp).toInt()).apply {
+                    marginEnd = (10 * dp).toInt()
+                }
+            })
+            addView(LinearLayout(this@OverlayService).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                addView(TextView(this@OverlayService).apply {
+                    text = label
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(if (isDanger) ScreenAskUi.Danger else ScreenAskUi.Ink)
+                })
+                addView(TextView(this@OverlayService).apply {
+                    text = description
+                    textSize = 11f
+                    setTextColor(if (isDanger) ScreenAskUi.Danger else ScreenAskUi.Muted)
+                })
+            })
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun toggleOperationCenter(surface: PanelSurface = currentPanelSurface()) {
+        if (operationCenterContainer?.visibility == View.VISIBLE) {
+            hideOperationCenter()
+        } else {
+            showOperationCenter(surface)
+        }
+    }
+
+    private fun showOperationCenter(surface: PanelSurface) {
+        hideKeyboard()
+        operationCenterReturnSurface = surface
+        actionButtonsContainer?.visibility = View.GONE
+        composerContainer?.visibility = View.GONE
+        resultContainer?.visibility = View.GONE
+        resultActionCenterSection?.visibility = if (surface == PanelSurface.RESULT) View.VISIBLE else View.GONE
+        operationCenterContainer?.visibility = View.VISIBLE
+        setPanelFocusable(false)
+        setPanelExpanded(true)
+        setPanelWindowState(visible = true, touchable = true, focusable = false)
+        repositionPanelForVisibility()
+    }
+
+    private fun hideOperationCenter(restore: Boolean = true) {
+        if (operationCenterContainer?.visibility != View.VISIBLE) return
+        operationCenterContainer?.visibility = View.GONE
+        resultActionCenterSection?.visibility = View.GONE
+        if (!restore) return
+        when (operationCenterReturnSurface) {
+            PanelSurface.ACTIONS -> {
+                actionButtonsContainer?.visibility = View.VISIBLE
+                setPanelExpanded(false)
+            }
+
+            PanelSurface.COMPOSER -> {
+                composerContainer?.visibility = View.VISIBLE
+                setPanelExpanded(false)
+            }
+
+            PanelSurface.RESULT -> {
+                resultContainer?.visibility = View.VISIBLE
+                setPanelExpanded(true)
+            }
+        }
+        setPanelWindowState(visible = true, touchable = true, focusable = false)
+        repositionPanelForVisibility()
+    }
+
+    private fun currentPanelSurface(): PanelSurface = when {
+        resultContainer?.visibility == View.VISIBLE -> PanelSurface.RESULT
+        composerContainer?.visibility == View.VISIBLE -> PanelSurface.COMPOSER
+        else -> PanelSurface.ACTIONS
     }
 
     private fun createPanelButton(label: String, isPrimary: Boolean, onClick: () -> Unit): Button {
@@ -715,8 +1068,7 @@ class OverlayService : Service() {
         val copyButton = createSmallButton(getString(R.string.action_copy_result)) { copyResultToClipboard() }
         copyResultButton = copyButton
         val followUp = createSmallButton("继续提问") { openComposer(AssistOperation.ASK, reuseSession = true) }
-        lateinit var more: Button
-        more = createSmallButton("更多") { showResultActions(more) }
+        val more = createSmallButton("更多") { toggleOperationCenter(PanelSurface.RESULT) }
         copyButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (5 * dp).toInt() }
         followUp.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = (5 * dp).toInt()
@@ -738,31 +1090,6 @@ class OverlayService : Service() {
         }
     }
 
-    private fun showResultActions(anchor: View) {
-        PopupMenu(this, anchor).apply {
-            menu.add("刷新画面").setOnMenuItemClickListener {
-                refreshScreen()
-                true
-            }
-            menu.add("重试上次操作").setOnMenuItemClickListener {
-                retryLastOperation()
-                true
-            }
-            menu.add("继续生成").setOnMenuItemClickListener {
-                runFollowUpOperation("请从上一段中断处继续生成，不要重复已有内容。")
-                true
-            }
-            menu.add("分享结果").setOnMenuItemClickListener {
-                shareResult()
-                true
-            }
-            menu.add("收起面板").setOnMenuItemClickListener {
-                collapsePanel()
-                true
-            }
-            show()
-        }
-    }
     private fun togglePanel() {
         if (panelView?.visibility == View.VISIBLE) {
             collapsePanel()
@@ -774,11 +1101,13 @@ class OverlayService : Service() {
     }
 
     private fun collapsePanel() {
+        hideOperationCenter()
         hideKeyboard()
         setPanelWindowState(visible = false, touchable = false, focusable = false)
     }
 
     private fun openComposer(operation: AssistOperation, reuseSession: Boolean = false) {
+        hideOperationCenter(restore = false)
         panelRenderer?.hideResult()
         setPanelExpanded(false)
         composerOperation = operation
@@ -823,6 +1152,7 @@ class OverlayService : Service() {
         captureScope: CaptureScope = CaptureScope.FULL_SCREEN
     ) {
         Log.d(PERF_TAG, "tap operation=$operation")
+        hideOperationCenter(restore = false)
         OverlayAssistCoordinator.resetUiState()
         autoExpandWhenResultReady = true
         hideResult(false)
@@ -856,7 +1186,7 @@ class OverlayService : Service() {
                 context = applicationContext,
                 operation = operation,
                 userPrompt = resolvedPrompt,
-                beforeFullScreenCapture = { hideOverlayForCapture() },
+                prepareCapture = CapturePreparation { onReady -> prepareOverlayForCapture(onReady) },
                 captureScope = captureScope
             )
         } catch (error: Exception) {
@@ -931,13 +1261,36 @@ class OverlayService : Service() {
         repositionPanelForVisibility()
     }
 
-    private fun hideOverlayForCapture() {
+    private fun prepareOverlayForCapture(onReady: () -> Unit) {
+        val wasVisible = panelView?.visibility == View.VISIBLE || bubbleView?.visibility == View.VISIBLE
+        val settled = AtomicBoolean(false)
+        fun completePreparation() {
+            if (!settled.compareAndSet(false, true) || activeInstance !== this) return
+            Log.d(PERF_TAG, "overlay settled")
+            onReady()
+        }
+
+        Log.d(PERF_TAG, "overlay hide requested")
+        hideOperationCenter(restore = false)
         hideKeyboard()
         setPanelWindowState(visible = false, touchable = false, focusable = false)
         setBubbleWindowState(visible = false, touchable = false)
+        if (!wasVisible) {
+            completePreparation()
+            return
+        }
+        Choreographer.getInstance().postFrameCallback {
+            Choreographer.getInstance().postFrameCallback {
+                mainHandler.postDelayed(
+                    { completePreparation() },
+                    OVERLAY_HIDE_SETTLE_DELAY_MS
+                )
+            }
+        }
     }
 
     private fun showStreamingResult(title: String, content: String) {
+        hideOperationCenter(restore = false)
         val displayContent = content.ifBlank { "正在生成回答..." }
         setBubbleWindowState(visible = true, touchable = true)
         composerContainer?.visibility = View.GONE
@@ -958,6 +1311,7 @@ class OverlayService : Service() {
         content: String,
         canContinue: Boolean = false
     ) {
+        hideOperationCenter(restore = false)
         val displayContent = content.ifBlank { summary.ifBlank { title } }
         val failed = title.contains("错") ||
             title.contains("失败") ||
@@ -1102,9 +1456,23 @@ class OverlayService : Service() {
     private fun repositionPanelForVisibility() {
         val panel = panelView ?: return
         val params = panelParams ?: return
-        params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        params.x = 0
-        params.y = bottomPanelMargin()
+        val (panelWidth, panelHeight) = panelSizeForPositioning(panel, params)
+        val safeArea = panelSafeArea()
+        val fraction = panelPositionFraction ?: OverlayPanelPositioner.toFraction(
+            position = OverlayPanelPositioner.defaultPosition(panelWidth, panelHeight, safeArea),
+            panelWidth = panelWidth,
+            panelHeight = panelHeight,
+            safeArea = safeArea
+        ).also { panelPositionFraction = it }
+        val position = OverlayPanelPositioner.fromFraction(
+            fraction = fraction,
+            panelWidth = panelWidth,
+            panelHeight = panelHeight,
+            safeArea = safeArea
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        params.x = position.x
+        params.y = position.y
         runCatching { windowManager.updateViewLayout(panel, params) }
     }
 
@@ -1112,11 +1480,12 @@ class OverlayService : Service() {
         panelExpanded = expanded
         val params = panelParams ?: return
         if (expanded) {
-            val metrics = resources.displayMetrics
-            val preferredHeight = (metrics.heightPixels * 0.72f).toInt()
+            val safeArea = panelSafeArea()
+            val availableHeight = (safeArea.bottom - safeArea.top).coerceAtLeast(1)
+            val preferredHeight = (availableHeight * 0.72f).toInt()
             params.height = preferredHeight
-                .coerceAtLeast((360 * metrics.density).toInt())
-                .coerceAtMost(metrics.heightPixels - safeTopMargin() - bottomPanelMargin())
+                .coerceAtLeast((360 * resources.displayMetrics.density).toInt())
+                .coerceAtMost(availableHeight)
         } else {
             params.height = WindowManager.LayoutParams.WRAP_CONTENT
         }
@@ -1135,8 +1504,110 @@ class OverlayService : Service() {
     private fun setPanelWindowState(visible: Boolean, touchable: Boolean, focusable: Boolean) {
         panelTouchable = touchable
         panelFocusable = focusable
-        panelView?.visibility = if (visible) View.VISIBLE else View.GONE
+        val panel = panelView
+        panel?.visibility = if (visible) View.VISIBLE else View.GONE
         applyPanelWindowFlags()
+        if (visible) {
+            panel?.post {
+                if (panelView === panel) repositionPanelForVisibility()
+            }
+        }
+    }
+
+    private fun attachPanelDrag(target: View) {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        target.setOnTouchListener(object : View.OnTouchListener {
+            private var initialX = 0
+            private var initialY = 0
+            private var initialTouchX = 0f
+            private var initialTouchY = 0f
+            private var moved = false
+            private var pointerId = MotionEvent.INVALID_POINTER_ID
+
+            override fun onTouch(view: View, event: MotionEvent): Boolean {
+                val params = panelParams ?: return false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initialX = params.x
+                        initialY = params.y
+                        initialTouchX = event.rawX
+                        initialTouchY = event.rawY
+                        moved = false
+                        pointerId = event.getPointerId(0)
+                        return true
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+                        val pointerIndex = event.findPointerIndex(pointerId)
+                        if (pointerIndex < 0) return true
+                        val dx = (event.getRawX(pointerIndex) - initialTouchX).toInt()
+                        val dy = (event.getRawY(pointerIndex) - initialTouchY).toInt()
+                        if (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop) moved = true
+                        val panel = panelView ?: return true
+                        val (panelWidth, panelHeight) = panelSizeForPositioning(panel, params)
+                        val position = OverlayPanelPositioner.clamp(
+                            x = initialX + dx,
+                            y = initialY + dy,
+                            panelWidth = panelWidth,
+                            panelHeight = panelHeight,
+                            safeArea = panelSafeArea()
+                        )
+                        params.x = position.x
+                        params.y = position.y
+                        runCatching { windowManager.updateViewLayout(panel, params) }
+                        return true
+                    }
+
+                    MotionEvent.ACTION_UP -> {
+                        if (moved) persistPanelPosition(params)
+                        else view.performClick()
+                        pointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+
+                    MotionEvent.ACTION_CANCEL -> {
+                        if (moved) persistPanelPosition(params)
+                        pointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                }
+                return false
+            }
+        })
+    }
+
+    private fun persistPanelPosition(params: WindowManager.LayoutParams) {
+        val panel = panelView ?: return
+        val (panelWidth, panelHeight) = panelSizeForPositioning(panel, params)
+        val fraction = OverlayPanelPositioner.toFraction(
+            position = OverlayPanelPosition(params.x, params.y),
+            panelWidth = panelWidth,
+            panelHeight = panelHeight,
+            safeArea = panelSafeArea()
+        )
+        panelPositionFraction = fraction
+        preferences.saveOverlayPanelPosition(fraction.horizontal, fraction.vertical)
+    }
+
+    private fun panelSizeForPositioning(
+        panel: View,
+        params: WindowManager.LayoutParams
+    ): Pair<Int, Int> =
+        (if (panel.width > 0) panel.width else params.width.coerceAtLeast(1)) to
+            (if (params.height > 0) params.height else panel.height.coerceAtLeast(1))
+
+    private fun panelSafeArea(): PanelSafeArea {
+        val metrics = windowManager.currentWindowMetrics
+        val systemInsets = metrics.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+        )
+        val margin = ScreenAskUi.dp(this, 12)
+        return PanelSafeArea(
+            left = systemInsets.left + margin,
+            top = systemInsets.top + margin,
+            right = (metrics.bounds.width() - systemInsets.right - margin).coerceAtLeast(systemInsets.left + margin),
+            bottom = (metrics.bounds.height() - systemInsets.bottom - margin).coerceAtLeast(systemInsets.top + margin)
+        )
     }
 
     private fun applyBubbleWindowFlags() {
@@ -1171,6 +1642,8 @@ class OverlayService : Service() {
         panelHeaderText = null
         panelSubtitleText = null
         actionButtonsContainer = null
+        operationCenterContainer = null
+        resultActionCenterSection = null
         composerContainer = null
         promptInput = null
         resultContainer = null
@@ -1179,6 +1652,7 @@ class OverlayService : Service() {
         enableCaptureButton = null
         panelRenderer = null
         panelExpanded = false
+        operationCenterReturnSurface = PanelSurface.ACTIONS
         bubbleTouchable = true
         panelTouchable = false
         panelFocusable = false
@@ -1252,7 +1726,6 @@ class OverlayService : Service() {
         val maxY = (metrics.heightPixels - params.height - safeBottomMargin()).coerceAtLeast(minY)
         val fraction = if (maxY == minY) 0f else (params.y - minY).toFloat() / (maxY - minY)
         preferences.saveOverlayBubblePosition(onRight, fraction)
-        if (panelView?.visibility == View.VISIBLE) repositionPanelForVisibility()
     }
 
     private fun defaultBubbleY(screenHeight: Int, bubbleSize: Int): Int {
@@ -1264,14 +1737,13 @@ class OverlayService : Service() {
 
     private fun safeHorizontalMargin(): Int = (24 * resources.displayMetrics.density).toInt()
 
-    private fun bottomPanelMargin(): Int = (20 * resources.displayMetrics.density).toInt()
-
     private fun safeTopMargin(): Int = (64 * resources.displayMetrics.density).toInt()
 
     private fun safeBottomMargin(): Int = (96 * resources.displayMetrics.density).toInt()
 
     companion object {
         private const val PERF_TAG = "ScreenAskPerf"
+        private const val OVERLAY_HIDE_SETTLE_DELAY_MS = 32L
         private const val NOTIFICATION_CHANNEL_ID = "screenask_overlay"
         private const val NOTIFICATION_ID = 1201
         @Volatile private var activeInstance: OverlayService? = null

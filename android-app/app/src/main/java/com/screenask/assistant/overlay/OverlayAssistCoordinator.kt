@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.screenask.assistant.ai.AssistOperation
 import com.screenask.assistant.capture.CaptureHandle
+import com.screenask.assistant.capture.CapturePreparation
 import com.screenask.assistant.capture.ScreenCaptureGateway
 import com.screenask.assistant.data.AppPreferences
 import com.screenask.assistant.data.LastOcrStore
@@ -84,7 +85,7 @@ object OverlayAssistCoordinator {
         context: Context,
         operation: AssistOperation,
         userPrompt: String,
-        beforeFullScreenCapture: (() -> Unit)? = null,
+        prepareCapture: CapturePreparation? = null,
         captureScope: CaptureScope = CaptureScope.FULL_SCREEN
     ) {
         val appContext = context.applicationContext
@@ -94,7 +95,7 @@ object OverlayAssistCoordinator {
 
         job.captureHandle = ScreenCaptureGateway.capture(
             context = appContext,
-            beforeFullScreenCapture = beforeFullScreenCapture
+            prepareCapture = prepareCapture
         ) { captureResult ->
             if (!isCurrent(job)) {
                 captureResult.getOrNull()?.recycle()

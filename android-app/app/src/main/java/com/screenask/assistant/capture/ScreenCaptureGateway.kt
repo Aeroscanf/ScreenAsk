@@ -7,8 +7,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import android.view.Choreographer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class CaptureAuthorizationRequiredException : IllegalStateException(
     "请先开启屏问的清晰截图服务，然后再试一次。"
@@ -30,13 +30,14 @@ object ScreenCaptureGateway {
 
     fun capture(
         context: Context,
-        beforeFullScreenCapture: (() -> Unit)? = null,
+        prepareCapture: CapturePreparation? = null,
         callback: (Result<Bitmap>) -> Unit
     ): CaptureHandle {
         val appContext = context.applicationContext
         val startedAtMs = SystemClock.elapsedRealtime()
         val completed = AtomicBoolean(false)
         val cancelled = AtomicBoolean(false)
+        val preparationGate = AtomicReference<CapturePreparationGate?>(null)
 
         fun finish(result: Result<Bitmap>) {
             if (!completed.compareAndSet(false, true) || cancelled.get()) {
@@ -65,7 +66,7 @@ object ScreenCaptureGateway {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 val windowId = service.findBestTargetWindowId(appContext.packageName)
                 if (windowId != null) {
-                    Log.d(PERF_TAG, "accessibility window capture requested windowId=$windowId")
+                    Log.d(PERF_TAG, "capture requested path=window windowId=$windowId")
                     service.captureWindow(windowId) { result ->
                         if (result.isSuccess) {
                             finish(result)
@@ -74,18 +75,24 @@ object ScreenCaptureGateway {
                                 PERF_TAG,
                                 "window capture failed; falling back to display: ${result.exceptionOrNull()?.message}"
                             )
-                            captureDisplayAfterOverlayHide(
-                                service,
-                                beforeFullScreenCapture,
-                                cancelled,
-                                ::finish
-                            )
+                            captureDisplay(service, cancelled, ::finish)
                         }
                     }
                     return
                 }
             }
-            captureDisplayAfterOverlayHide(service, beforeFullScreenCapture, cancelled, ::finish)
+            captureDisplay(service, cancelled, ::finish)
+        }
+
+        fun captureAfterPreparation(service: ScreenAskAccessibilityService) {
+            prepareThenCapture(
+                preparation = prepareCapture,
+                cancelled = cancelled,
+                gateReference = preparationGate,
+                finish = ::finish
+            ) {
+                captureWithService(service)
+            }
         }
 
         when (availability(appContext)) {
@@ -105,7 +112,7 @@ object ScreenCaptureGateway {
                             )
                         )
                     } else {
-                        captureWithService(service)
+                        captureAfterPreparation(service)
                     }
                 }
             }
@@ -115,36 +122,77 @@ object ScreenCaptureGateway {
                 if (service == null) {
                     finish(Result.failure(IllegalStateException("清晰截图服务正在重连，请稍后重试。")))
                 } else {
-                    captureWithService(service)
+                    captureAfterPreparation(service)
                 }
             }
         }
 
-        return CaptureHandle { cancelled.set(true) }
+        return CaptureHandle {
+            cancelled.set(true)
+            preparationGate.getAndSet(null)?.resolve(CapturePreparationOutcome.CANCELLED)
+        }
     }
 
-    private fun captureDisplayAfterOverlayHide(
+    private fun prepareThenCapture(
+        preparation: CapturePreparation?,
+        cancelled: AtomicBoolean,
+        gateReference: AtomicReference<CapturePreparationGate?>,
+        finish: (Result<Bitmap>) -> Unit,
+        capture: () -> Unit
+    ) {
+        if (preparation == null) {
+            capture()
+            return
+        }
+
+        val gate = CapturePreparationGate()
+        gateReference.set(gate)
+        val timeout = Runnable {
+            if (gate.resolve(CapturePreparationOutcome.TIMED_OUT) && !cancelled.get()) {
+                gateReference.compareAndSet(gate, null)
+                Log.w(PERF_TAG, "capture preparation timed out")
+                finish(Result.failure(IllegalStateException("悬浮窗收起超时，请重试。")))
+            }
+        }
+        mainHandler.post {
+            if (cancelled.get()) {
+                gate.resolve(CapturePreparationOutcome.CANCELLED)
+                gateReference.compareAndSet(gate, null)
+                return@post
+            }
+            Log.d(PERF_TAG, "capture preparation requested")
+            mainHandler.postDelayed(timeout, CAPTURE_PREPARATION_TIMEOUT_MS)
+            try {
+                preparation.prepare {
+                    mainHandler.post {
+                        if (!gate.resolve(CapturePreparationOutcome.READY)) return@post
+                        mainHandler.removeCallbacks(timeout)
+                        gateReference.compareAndSet(gate, null)
+                        if (cancelled.get()) return@post
+                        Log.d(PERF_TAG, "capture preparation settled")
+                        capture()
+                    }
+                }
+            } catch (error: Exception) {
+                if (gate.resolve(CapturePreparationOutcome.FAILED)) {
+                    mainHandler.removeCallbacks(timeout)
+                    gateReference.compareAndSet(gate, null)
+                    finish(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    private fun captureDisplay(
         service: ScreenAskAccessibilityService,
-        beforeFullScreenCapture: (() -> Unit)?,
         cancelled: AtomicBoolean,
         finish: (Result<Bitmap>) -> Unit
     ) {
         mainHandler.post {
             if (cancelled.get()) return@post
             try {
-                if (beforeFullScreenCapture == null) {
-                    service.captureDisplay(finish)
-                    return@post
-                }
-                beforeFullScreenCapture.invoke()
-                Choreographer.getInstance().postFrameCallback {
-                    mainHandler.postDelayed(
-                        {
-                            if (!cancelled.get()) service.captureDisplay(finish)
-                        },
-                        FULL_SCREEN_AFTER_FRAME_DELAY_MS
-                    )
-                }
+                Log.d(PERF_TAG, "capture requested path=display")
+                service.captureDisplay(finish)
             } catch (error: Exception) {
                 finish(Result.failure(error))
             }
@@ -152,5 +200,5 @@ object ScreenCaptureGateway {
     }
 
     private const val PERF_TAG = "ScreenAskPerf"
-    private const val FULL_SCREEN_AFTER_FRAME_DELAY_MS = 24L
+    private const val CAPTURE_PREPARATION_TIMEOUT_MS = 500L
 }

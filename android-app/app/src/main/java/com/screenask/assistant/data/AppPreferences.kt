@@ -259,6 +259,27 @@ class AppPreferences(context: Context) {
             .apply()
     }
 
+    fun getOverlayPanelHorizontalFraction(): Float? =
+        if (prefs.contains(KEY_OVERLAY_PANEL_HORIZONTAL_FRACTION) && prefs.contains(KEY_OVERLAY_PANEL_VERTICAL_FRACTION)) {
+            prefs.getFloat(KEY_OVERLAY_PANEL_HORIZONTAL_FRACTION, 0.5f).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+
+    fun getOverlayPanelVerticalFraction(): Float? =
+        if (prefs.contains(KEY_OVERLAY_PANEL_HORIZONTAL_FRACTION) && prefs.contains(KEY_OVERLAY_PANEL_VERTICAL_FRACTION)) {
+            prefs.getFloat(KEY_OVERLAY_PANEL_VERTICAL_FRACTION, 0f).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+
+    fun saveOverlayPanelPosition(horizontalFraction: Float, verticalFraction: Float) {
+        prefs.edit()
+            .putFloat(KEY_OVERLAY_PANEL_HORIZONTAL_FRACTION, horizontalFraction.coerceIn(0f, 1f))
+            .putFloat(KEY_OVERLAY_PANEL_VERTICAL_FRACTION, verticalFraction.coerceIn(0f, 1f))
+            .apply()
+    }
+
     fun onboardingState(): OnboardingState = OnboardingState(
         completedVersion = prefs.getInt(KEY_ONBOARDING_COMPLETED_VERSION, 0),
         skippedVersion = prefs.getInt(KEY_ONBOARDING_SKIPPED_VERSION, 0)
@@ -459,6 +480,8 @@ class AppPreferences(context: Context) {
         private const val KEY_OVERLAY_DRAFT_PROMPT = "overlay_draft_prompt"
         private const val KEY_OVERLAY_BUBBLE_ON_RIGHT = "overlay_bubble_on_right"
         private const val KEY_OVERLAY_BUBBLE_VERTICAL_FRACTION = "overlay_bubble_vertical_fraction"
+        private const val KEY_OVERLAY_PANEL_HORIZONTAL_FRACTION = "overlay_panel_horizontal_fraction"
+        private const val KEY_OVERLAY_PANEL_VERTICAL_FRACTION = "overlay_panel_vertical_fraction"
         private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
         private const val KEY_ONBOARDING_COMPLETED_VERSION = "onboarding_completed_version"
         private const val KEY_ONBOARDING_SKIPPED_VERSION = "onboarding_skipped_version"
